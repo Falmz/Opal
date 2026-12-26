@@ -23,6 +23,7 @@ mod update;
 mod views;
 mod win;
 
+use smooth_core::i18n;
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -37,6 +38,16 @@ const HELP: &str = "smooth [option]
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --version";
+
+const HELP_RU: &str = "smooth [параметр]
+  без параметров   запустить Smooth или открыть его настройки
+  --try            пробный запуск рядом с панелью задач Windows без перехвата клавиш
+  --render batteryhub-live out.png   проверить заряд и сохранить снимок виджета
+  --quit           закрыть работающую копию
+  --restore        вернуть панель задач Windows
+  --install        установить программу и создать ярлык
+  --uninstall      удалить установленную копию
+  --version        показать версию";
 
 /// How long to wait for Explorer where there is nothing else to do.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -56,7 +67,13 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    let system = util::system_look().language;
+    let lang = match first {
+        "" | "--try" | "--watch" | "--guard" | "--quit" | "--restore" | "--version" | "--handover" | taskbar::PLACE => system,
+        _ => smooth_core::config::Config::for_shell(&util::data_dir()).general.language.resolve(system),
+    };
+    i18n::set_language(lang);
+    let help = if i18n::russian() { HELP_RU } else { HELP };
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {
@@ -80,9 +97,10 @@ fn main() {
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
-        "--help" | "-h" | "/?" => println!("{HELP}"),
+        "--help" | "-h" | "/?" => println!("{help}"),
         other => {
-            eprintln!("unknown option: {other}\n{HELP}");
+            let message = if i18n::russian() { "Неизвестный параметр" } else { "unknown option" };
+            eprintln!("{message}: {other}\n{help}");
             std::process::exit(2);
         }
     }

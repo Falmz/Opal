@@ -292,7 +292,19 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
         self.p.fill(r, 12.0, self.c.well);
-        let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
+        let mut inner = r.inset(3.0, 3.0);
+        let mut cells = inner.columns(items.len(), 3.0);
+        // A longer translation (e.g. Polish "Automatycznie") can borrow space from shorter options.
+        let widths: Vec<_> = items.iter().map(|(label, _, _)| self.p.measure(label, 12.5, 600).ceil() + 8.0).collect();
+        if widths.iter().zip(&cells).any(|(w, cell)| *w > cell.w) {
+            let extra = (cells.iter().map(|c| c.w).sum::<f32>() - widths.iter().sum::<f32>()) / items.len() as f32;
+            if extra >= 0.0 {
+                for (cell, width) in cells.iter_mut().zip(widths) {
+                    *cell = inner.cut_left(width + extra);
+                    inner.cut_left(3.0);
+                }
+            }
+        }
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
                 self.p.fill(cell, 9.5, self.c.raised);
@@ -413,5 +425,15 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    let u = if smooth_core::i18n::russian() {
+        match u {
+            "TB" => "ТБ",
+            "GB" => "ГБ",
+            "MB" => "МБ",
+            _ => "КБ",
+        }
+    } else {
+        u
+    };
+    format!("{} {u}", if smooth_core::i18n::polish() || smooth_core::i18n::russian() { s.replace('.', ",") } else { s })
 }

@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
-use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use smooth_core::i18n::{capital, plural, russian, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -30,8 +30,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::BatteryHub => (386.0, (PAD * 2.0 + BATTERY_HEAD + battery_height(st)).min(max).min(536.0)),
+            Island::Disk => (if russian() { 380.0 } else { 330.0 }, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::BatteryHub => (if russian() { 424.0 } else { 386.0 }, (PAD * 2.0 + BATTERY_HEAD + battery_height(st)).min(max).min(536.0)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -121,7 +121,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let mut q = r.inset(14.0, 11.0);
                 let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} {} · {} {}", percent(d.busy), tr("active"), bytes(d.free), tr("free")), t.cut_right(180.0), 12.0, 400, c.dim);
+                let summary = format!("{} · {} {}", disk_activity(d.busy), bytes(d.free), tr("free"));
+                let width = ui.p.measure(&summary, 12.0, 400).ceil() + 6.0;
+                ui.right(&summary, t.cut_right(width), 12.0, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
@@ -202,7 +204,7 @@ fn batteries(ui: &mut Ui, mut a: Rect) {
         BatteryPhase::Failed => ui.empty(a, g::INFO, tr("Could not read batteries"), tr("Refresh to try again")),
         _ if hub.devices.is_empty() => ui.empty(a, g::BLUETOOTH, tr("No supported devices found"), tr("Connect or wake a device, then refresh")),
         _ => {
-            let count = plural(hub.devices.len() as u64, "device", "devices", ["urządzenie", "urządzenia", "urządzeń"]);
+            let count = plural(hub.devices.len() as u64, "device", "devices", ["urządzenie", "urządzenia", "urządzeń"], ["устройство", "устройства", "устройств"]);
             ui.text(&count, head, 12.5, 400, c.dim);
             ui.out.body = Some((a, battery_height(st)));
         }
@@ -227,7 +229,8 @@ fn battery_row(ui: &mut Ui, r: Rect, d: &Device) {
     ui.right(&label, a.cut_right(width), 16.0, 600, if col == c.accent { c.text } else { col });
     a.cut_right(9.0);
     a.cut_top(11.0);
-    ui.text(&d.name, a.cut_top(22.0), 14.0, 600, c.text);
+    let ru = russian();
+    ui.text(&d.display_name(ru), a.cut_top(22.0), 14.0, 600, c.text);
     let mut sub = a.cut_top(20.0);
     let state = device_state(d);
     if !state.is_empty() {
@@ -237,9 +240,9 @@ fn battery_row(ui: &mut Ui, r: Rect, d: &Device) {
             ui.center("·", sub.cut_left(12.0), 12.0, 400, c.faint);
         }
     }
-    ui.text(&d.via, sub, 12.0, 400, c.dim);
+    ui.text(d.connection(ru), sub, 12.0, 400, c.dim);
     if d.connected && !d.detail.is_empty() {
-        ui.text(&d.detail, a.cut_top(20.0), 12.0, 400, c.dim);
+        ui.text(&d.details(ru), a.cut_top(20.0), 12.0, 400, c.dim);
     }
 }
 
@@ -260,7 +263,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
+    if smooth_core::i18n::polish() || russian() {
         s.replace('.', ",")
     } else {
         s
@@ -291,7 +294,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(8.0);
     let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} km/h", w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
+    for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
         let lw = ui.p.measure(l, 12.0, 400) + 5.0;
         ui.text(l, r, 12.0, 400, c.faint);
         ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
@@ -437,7 +440,13 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
     if p.spare > 0 {
         ui.text(
-            &plural(p.spare as u64, "reset left to use", "resets left to use", ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"]),
+            &plural(
+                p.spare as u64,
+                "reset left to use",
+                "resets left to use",
+                ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"],
+                ["доступный сброс", "доступных сброса", "доступных сбросов"],
+            ),
             q.cut_top(LINE),
             12.0,
             400,
@@ -644,7 +653,8 @@ mod tests {
     use super::*;
 
     fn example() -> State {
-        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st =
+            State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {

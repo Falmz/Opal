@@ -1,6 +1,7 @@
 //! The battery monitor runs independently of the taskbar and updater in BatteryHub.
 use crate::jobs::{Link, Msg};
 use batteryhub::DeviceStatus;
+use std::borrow::Cow;
 use std::thread;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,6 +33,131 @@ pub struct Device {
     pub asleep: bool,
     pub connected: bool,
     pub cached: bool,
+}
+
+// BatteryHub's library returns English driver strings. Keep the original snapshot
+// so changing Smooth's language never requires polling a device again.
+impl Device {
+    pub fn display_name(&self, ru: bool) -> Cow<'_, str> {
+        let name = self.name.as_str();
+        if !ru {
+            return name.into();
+        }
+        // Only translate generic fallback names, never parts of a product name.
+        match name {
+            "Mouse" => "Мышь",
+            "Headset" => "Гарнитура",
+            "Keyboard" => "Клавиатура",
+            "Controller" => "Геймпад",
+            "Phone" => "Телефон",
+            "Microphone" => "Микрофон",
+            "Earbuds" => "Наушники",
+            "Speaker" => "Колонка",
+            "Device" => "Устройство",
+            "Bluetooth device" => "Устройство Bluetooth",
+            "Wireless device" => "Беспроводное устройство",
+            "Wireless keyboard" => "Беспроводная клавиатура",
+            "Wireless mouse" => "Беспроводная мышь",
+            "Wireless gaming mouse" => "Беспроводная игровая мышь",
+            "Logitech wireless device" => "Беспроводное устройство Logitech",
+            "Corsair wireless device" => "Беспроводное устройство Corsair",
+            "Redragon wireless device" => "Беспроводное устройство Redragon",
+            "Razer device" => "Устройство Razer",
+            "Xbox controller" => "Геймпад Xbox",
+            "Xbox headset" => "Гарнитура Xbox",
+            "Flydigi controller" => "Геймпад Flydigi",
+            "GameSir controller" => "Геймпад GameSir",
+            "8BitDo controller" => "Геймпад 8BitDo",
+            "BIGBIG WON controller" => "Геймпад BIGBIG WON",
+            _ => {
+                if let Some(slot) = name.strip_prefix("Xbox controller ").and_then(|n| n.parse::<u8>().ok()) {
+                    return format!("Геймпад Xbox {slot}").into();
+                }
+                // Unknown mice may be identified only by a four-digit product
+                // code or a vendor:product pair. Leave any other suffix intact.
+                for (prefix, label) in [("Mouse ", "Мышь"), ("Wireless mouse ", "Беспроводная мышь")] {
+                    if let Some(code) = name.strip_prefix(prefix) {
+                        if matches!(code.len(), 4 | 9) && code.split(':').all(|hex| hex.len() == 4 && hex.bytes().all(|c| c.is_ascii_hexdigit())) {
+                            return format!("{label} {code}").into();
+                        }
+                    }
+                }
+                name
+            }
+        }
+        .into()
+    }
+
+    pub fn connection(&self, ru: bool) -> &str {
+        if !ru {
+            return &self.via;
+        }
+        match self.via.as_str() {
+            "2.4 GHz" => "2,4 ГГц",
+            "2.4 GHz receiver" => "Приёмник 2,4 ГГц",
+            "2.4 GHz dongle" => "Адаптер 2,4 ГГц",
+            "USB cable" => "USB-кабель",
+            "USB cable, charging" => "Зарядка по USB",
+            "Logitech receiver" => "Приёмник Logitech",
+            "Razer receiver" => "Приёмник Razer",
+            "Corsair receiver" => "Приёмник Corsair",
+            "NearLink receiver" => "Приёмник NearLink",
+            "USB base station" => "Базовая станция USB",
+            "UWB base station" => "Базовая станция UWB",
+            "Wireless adapter" => "Беспроводной адаптер",
+            other => other,
+        }
+    }
+
+    pub fn details(&self, ru: bool) -> Cow<'_, str> {
+        if !ru || self.detail.is_empty() {
+            return self.detail.as_str().into();
+        }
+        if !self.detail.contains(" · ") {
+            return russian_detail(&self.detail);
+        }
+        self.detail.split(" · ").map(russian_detail).collect::<Vec<_>>().join(" · ").into()
+    }
+}
+
+fn russian_detail(part: &str) -> Cow<'_, str> {
+    match part {
+        "fully charged" => "Полностью заряжено",
+        "charging" => "Идёт зарядка",
+        "on power" => "Питание от сети",
+        "approximate" => "Приблизительный заряд",
+        "Dock full" => "Док-станция заряжена",
+        "Phone Link" => "Связь с телефоном",
+        "Phone Link: waiting for sync" => "Связь с телефоном · Синхронизация…",
+        "USB cable attached; battery last read from receiver (cached). Charging inferred" => "Возможна зарядка · Последний замер",
+        "USB cable attached; battery unknown. Charging inferred" => "Возможна зарядка · Заряд неизвестен",
+        "USB cable attached; battery read from receiver. Charging inferred" => "Возможна зарядка · Данные приёмника",
+        "Last known receiver battery level (cached)" => "Последние данные приёмника",
+        // AirPods, Fast Pair and Buds use different separators. Keep the original
+        // percentages, missing sides and independent charging indicators.
+        s if ["L ", "L: ", "R ", "R: ", "case ", "Case "].iter().any(|label| s.starts_with(label)) => {
+            return s.replace('L', "Л").replace('R', "П").replace("case ", "кейс ").replace("Case ", "Кейс ").into();
+        }
+        s => {
+            if let Some(p) = s.strip_prefix("Dock ").and_then(|v| v.strip_suffix(", charging")) {
+                return format!("Док-станция {p}, заряжается").into();
+            }
+            if let Some(m) = s.strip_prefix("Phone Link: reading from ").and_then(|v| v.strip_suffix(" min ago")) {
+                return format!("Связь с телефоном · {m} мин назад").into();
+            }
+            if let Some(protocol) = s.strip_prefix("Auto-detected (").and_then(|v| v.strip_suffix(" protocol)")) {
+                return format!("Обнаружен протокол {protocol}").into();
+            }
+            if let Some((mv, level)) = s.split_once(" mV, level ") {
+                return format!("{mv} мВ, уровень {level}").into();
+            }
+            if let Some(code) = s.strip_prefix("state ") {
+                return format!("Состояние {code}").into();
+            }
+            s
+        }
+    }
+    .into()
 }
 
 impl From<DeviceStatus> for Device {
@@ -150,5 +276,43 @@ mod tests {
         let d = Device::from(DeviceStatus { buds: Some(buds), kind: DeviceKind::Earbuds, ..reading(62) });
         assert_eq!(d.detail, "L: 73%, R: 62% · Case 94%");
         assert_eq!(d.name, "Earbuds");
+        assert_eq!(d.display_name(true), "Наушники");
+        assert_eq!(d.details(true), "Л: 73%, П: 62% · Кейс 94%");
+        assert_eq!(d.details(false), d.detail);
+        assert_eq!(d.display_name(false), d.name);
+    }
+
+    #[test]
+    fn changing_language_keeps_device_names_and_original_readings() {
+        let d = Device::from(DeviceStatus { name: "Mouse Pro XL".into(), via: "2.4 GHz receiver".into(), dock_percent: Some(64), ..reading(93) });
+        assert_eq!(d.display_name(true), d.name);
+        assert_eq!(d.connection(true), "Приёмник 2,4 ГГц");
+        assert_eq!(d.details(true), "Док-станция 64%, заряжается");
+        assert_eq!(d.connection(false), "2.4 GHz receiver");
+        assert_eq!(d.details(false), "Dock 64%, charging");
+        let headset = Device { name: "Headset X".into(), via: "2.4 GHz dongle".into(), ..Default::default() };
+        assert_eq!(headset.connection(true), "Адаптер 2,4 ГГц");
+        assert_eq!(headset.display_name(true), headset.name);
+        let controller = Device { name: "Xbox controller 2".into(), via: "Bluetooth".into(), ..Default::default() };
+        assert_eq!(controller.display_name(true), "Геймпад Xbox 2");
+        assert_eq!(controller.connection(true), "Bluetooth");
+        assert_eq!(controller.display_name(false), "Xbox controller 2");
+        let mouse = Device { name: "Mouse ABCD:0123".into(), ..Default::default() };
+        assert_eq!(mouse.display_name(true), "Мышь ABCD:0123");
+    }
+
+    #[test]
+    fn russian_driver_details_keep_values_and_unknown_formats() {
+        for (en, ru) in [
+            ("L 72%⚡  R –  case 19%", "Л 72%⚡  П –  кейс 19%"),
+            ("R 56% ⚡, case 33%", "П 56% ⚡, кейс 33%"),
+            ("case 72% ⚡", "кейс 72% ⚡"),
+            ("Phone Link: reading from 12 min ago", "Связь с телефоном · 12 мин назад"),
+            ("Auto-detected (NuPhy protocol)", "Обнаружен протокол NuPhy"),
+            ("3890 mV, level 3/5", "3890 мВ, уровень 3/5"),
+            ("Vendor status 12", "Vendor status 12"),
+        ] {
+            assert_eq!(russian_detail(en), ru);
+        }
     }
 }

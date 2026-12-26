@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Island, Lang};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -35,14 +35,22 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        let name = args.first().map_or("bar", |s| s.as_str());
+        smooth_core::i18n::set_language(if has("ru") {
+            Lang::Ru
+        } else if has("pl") {
+            Lang::Pl
+        } else if has("en") || !name.starts_with("batteryhub-live") {
+            Lang::En
+        } else {
+            smooth_core::i18n::language()
+        });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
-        let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "ru" | "en") && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -60,7 +68,8 @@ pub fn run(args: &[String]) -> Result<()> {
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
         let Some(list) = pick(&mut st, name) else {
-            eprintln!("unknown view: {name}");
+            let message = sample("unknown view", "Неизвестный экран");
+            eprintln!("{message}: {name}");
             std::process::exit(2);
         };
         let out = args.get(1).cloned().unwrap_or("out.png".into());
@@ -75,6 +84,15 @@ pub fn run(args: &[String]) -> Result<()> {
             os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
         }
         Ok(())
+    }
+}
+
+/// Only illustrative content. Real device, calendar and application names come from Windows.
+fn sample(en: &'static str, ru: &'static str) -> &'static str {
+    if smooth_core::i18n::russian() {
+        ru
+    } else {
+        en
     }
 }
 
@@ -129,7 +147,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.sort = Sort::Pictures;
             }
             if name.ends_with("search") {
-                st.drafts.insert(Field::Clips, TextBox::new("the"));
+                st.drafts.insert(Field::Clips, TextBox::new(sample("the", "причал")));
             }
             if name.ends_with("empty") {
                 st.stash = Default::default();
@@ -167,12 +185,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "quick" => What::Quick(Quick::Main),
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
-                ("Microsoft.Windows.Explorer", "Explorer"),
-                (r"C:\Windows\System32\notepad.exe", "Notepad"),
-                (r"C:\Windows\System32\Taskmgr.exe", "Task Manager"),
+                ("Microsoft.Windows.Explorer", sample("Explorer", "Проводник")),
+                (r"C:\Windows\System32\notepad.exe", sample("Notepad", "Блокнот")),
+                (r"C:\Windows\System32\Taskmgr.exe", sample("Task Manager", "Диспетчер задач")),
                 ("MSEdge", "Microsoft Edge"),
-                (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
-                (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
+                (r"C:\Windows\System32\SnippingTool.exe", sample("Snipping Tool", "Ножницы")),
+                (r"C:\Windows\System32\mstsc.exe", sample("Remote Desktop", "Удалённый рабочий стол")),
             ] {
                 let Some(p) = crate::icons::load(id) else { continue };
                 let i = st.tray.len();
@@ -226,8 +244,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
-                    "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
-                    "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
+                    "agent" => st.agents = Some(vec![agent(sample("Dark theme for the settings", "Тёмная тема настроек"), Phase::Question)]),
+                    "agents" => {
+                        st.agents =
+                            Some(vec![agent(sample("Dark theme for the settings", "Тёмная тема настроек"), Phase::Working), agent(sample("Release notes", "Описание обновления"), Phase::Working)])
+                    }
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
@@ -276,7 +297,13 @@ fn copy(st: &mut State) {
     }
     put(StashKind::Text("#2f7cf6".into()), 400, None);
     put(
-        StashKind::Text("The harbour office opens at eight. Bring the blue folder and both sets of keys, and ask for the tide table at the desk.\n\nThe boat leaves from the second pier.".into()),
+        StashKind::Text(
+            sample(
+                "The harbour office opens at eight. Bring the blue folder and both sets of keys, and ask for the tide table at the desk.\n\nThe boat leaves from the second pier.",
+                "Порт открывается в восемь. Возьмите синюю папку и оба комплекта ключей. У стойки спросите расписание приливов.\n\nКатер отходит от второго причала.",
+            )
+            .into(),
+        ),
         200,
         None,
     );
@@ -299,7 +326,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
         let (name, value) = full.split_once(':').unwrap_or((full, ""));
         let mut st = demo();
         let Some(list) = pick(&mut st, name) else {
-            eprintln!("unknown view: {name}");
+            eprintln!("{}: {name}", sample("unknown view", "Неизвестный экран"));
             continue;
         };
         let number = value.parse::<f32>().ok();
@@ -382,12 +409,12 @@ fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
-        Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
-        item("Windows can be moved to another screen by dragging their preview."),
-        Note::Head("Better".into()),
-        item("Alt+Tab lays windows out wider than tall."),
-        item("Notifications show the picture of whoever wrote."),
+        Note::Head(sample("New", "Что нового").into()),
+        item(sample("Smooth updates itself: the pill tells when there is a new version, one click brings it.", "Когда появится новая версия, в капсуле появится кнопка обновления.")),
+        item(sample("Windows can be moved to another screen by dragging their preview.", "Перетащите миниатюру окна, чтобы переместить его на другой экран.")),
+        Note::Head(sample("Better", "Улучшения").into()),
+        item(sample("Alt+Tab lays windows out wider than tall.", "В меню Alt+Tab миниатюры окон стали шире.")),
+        item(sample("Notifications show the picture of whoever wrote.", "В уведомлениях отображается фото отправителя.")),
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
     let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
@@ -494,10 +521,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::BatteryHub, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
-    cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
+    cfg.weather.town = Some(Town {
+        name: sample("Kraków", "Краков").into(), region: sample("Małopolskie, Polska", "Малопольское воеводство, Польша").into(), lat: 50.0, lon: 20.0
+    });
     cfg.feeds.github = "ada".into();
-    cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false, accent: None });
+    cfg.bar.hidden_apps = vec![sample("Hidden", "Скрытое приложение").into()];
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: smooth_core::i18n::language(), accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
@@ -525,14 +554,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
-        app("Microsoft.Windows.Explorer", "Explorer", ""),
-        app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad", ""),
-        app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", ""),
+        app("Microsoft.Windows.Explorer", sample("Explorer", "Проводник"), ""),
+        app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", sample("Notepad", "Блокнот"), ""),
+        app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", sample("Calculator", "Калькулятор"), ""),
         app("Microsoft.Paint_8wekyb3d8bbwe!App", "Paint", ""),
-        app("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal", ""),
+        app("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", sample("Terminal", "Терминал"), ""),
         app("MSEdge", "Microsoft Edge", ""),
         app("Notes", "Notes", ""),
-        app("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "Settings", ""),
+        app("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", sample("Settings", "Параметры"), ""),
     ];
     let notes = &mut st.apps[6];
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
@@ -547,13 +576,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         for w in &t.windows {
             st.owner.insert(*w, t.id.clone());
             let title = match w {
-                1 => "Pictures",
-                21 => "Calculator",
+                1 => sample("Pictures", "Изображения"),
+                21 => sample("Calculator", "Калькулятор"),
                 41 => "cargo build",
                 42 => "~/projects",
-                61 => "Packing list",
-                62 => "Recipes",
-                _ => "Ideas for the garden",
+                61 => sample("Packing list", "Список вещей"),
+                62 => sample("Recipes", "Рецепты"),
+                _ => sample("Ideas for the garden", "Идеи для сада"),
             };
             st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
         }
@@ -592,7 +621,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         volume: 0.62,
         muted: false,
         device: "a".into(),
-        devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
+        devices: vec![dev("a", sample("Headphones", "Наушники"), true), dev("b", sample("Desk speakers", "Колонки"), false)],
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
@@ -607,7 +636,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         networks: vec![wifi("Lighthouse", 90, true, true, true), wifi("Harbour Guest", 70, false, false, false), wifi("Library", 40, true, false, false)],
         blocked: false,
         failed: Some("Harbour Guest".into()),
-        devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
+        devices: vec![bt(sample("Headphones", "Наушники"), true, Some(80)), bt(sample("Keyboard", "Клавиатура"), false, None)],
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
@@ -621,10 +650,16 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     ]);
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
-    st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
+    st.plans = vec![
+        os::power::Plan { id: 1, name: sample("Balanced", "Сбалансированная").into(), active: true },
+        os::power::Plan { id: 2, name: sample("High performance", "Высокая производительность").into(), active: false },
+    ];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats =
+        os::stats::Stats {
+            cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', sample("Games", "Игры"), 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4
+        };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
@@ -643,23 +678,38 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         link: None,
     };
     st.notes = vec![
-        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
-        note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
+        note(1, sample("Mail", "Почта"), "MSEdge", "Olek Kowal", sample("Are we still on for tomorrow? I can bring the prints.", "Завтра встречаемся? Могу принести фотографии."), 240),
+        note(
+            2,
+            sample("Calendar", "Календарь"),
+            "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            sample("Design review", "Обсуждение макета"),
+            sample("Starts in 15 minutes in the small room", "Через 15 минут в малом зале"),
+            3000,
+        ),
     ];
-    st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
+    st.code = Some(Code { digits: "482913".into(), from: sample("Messages", "Сообщения").into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),
         (90, StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), "b".into()])),
-        (40, StashKind::Text("Meet at the north entrance, 13:00".into())),
-        (5, StashKind::Code { code: "482913".into(), from: "Messages".into() }),
+        (40, StashKind::Text(sample("Meet at the north entrance, 13:00", "Встречаемся у северного входа в 13:00").into())),
+        (5, StashKind::Code { code: "482913".into(), from: sample("Messages", "Сообщения").into() }),
     ] {
         st.stash.push(k, utc - t, None);
     }
     st.stash.items[1].pinned = true;
-    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
+    st.todos = [(sample("Send the invoice", "Отправить счёт"), false), (sample("Water the plants", "Полить цветы"), false), (sample("Book train tickets", "Купить билеты на поезд"), true)]
+        .iter()
+        .map(|t| Todo { text: t.0.into(), done: t.1, day })
+        .collect();
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
-    st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
-    st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
+    st.events = vec![
+        ev(sample("Design review", "Обсуждение макета"), sample("Small room", "Малый зал"), 0, 990, 45),
+        ev(sample("Dinner with Ola", "Ужин с Олей"), "", 0, 1140, 90),
+        ev(sample("Dentist", "Стоматолог"), "", 2, 600, 30),
+        ev(sample("Release day", "День выпуска"), "", 4, 540, 60),
+    ];
+    st.own = vec![OwnEvent { title: sample("Call the bank", "Позвонить в банк").into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,
         feels: 15.4,

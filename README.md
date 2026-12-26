@@ -12,6 +12,9 @@ The bar shows up to two live readings, or one on a narrow screen. It gives prior
 Click the island for all devices and **Refresh**. Move it by dragging, or switch it off in
 **Settings → Bar → Islands → BatteryHub**. [Build and run](#getting-it) · [Инструкция на русском](docs/BatteryHub.ru.md)
 
+Для русского интерфейса откройте **Settings → General → Language → Русский**. Язык Smooth и BatteryHub меняется сразу.
+На русскоязычной Windows достаточно оставить **Авто**.
+
 The embedded library polls local devices on a worker thread about once a minute while you are active.
 Polling pauses during inactivity and when Smooth steps aside for a game. Disabling the island stops future reads.
 Device support depends on the hardware and connection. See the [device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
@@ -77,7 +80,7 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
+Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Russian, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.
 
 | Keys | |

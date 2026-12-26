@@ -1,4 +1,4 @@
-//! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" → a title, a day and maybe a time.
+//! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" / "Врач завтра в 15:30" → a title, a day and maybe a time.
 use crate::date::Date;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -10,13 +10,13 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["monday", "mon", "poniedziałek", "poniedzialek", "pon", "понедельник", "пн"],
+    &["tuesday", "tue", "wtorek", "wt", "вторник", "вт"],
+    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr", "среда", "среду", "ср"],
+    &["thursday", "thu", "czwartek", "czw", "четверг", "чт"],
+    &["friday", "fri", "piątek", "piatek", "pt", "пятница", "пятницу", "пт"],
+    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob", "суббота", "субботу", "сб"],
+    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd", "воскресенье", "вс"],
 ];
 
 fn time(tok: &str) -> Option<i64> {
@@ -67,13 +67,25 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
                 drop_joiner(&mut words);
                 continue;
             }
+            // A bare hour can finish "встреча в 15", but don't turn "в 2 этапа" into a time.
+            if words.last().is_some_and(|w| matches!(*w, "в" | "В")) && low.len() <= 2 {
+                let unit = toks.get(i).is_some_and(|u| matches!(u.trim_end_matches('.').to_lowercase().as_str(), "ч" | "час" | "часа" | "часов"));
+                if i == toks.len() || words.len() == 1 || unit {
+                    if let Some(h) = low.parse::<u8>().ok().filter(|h| *h < 24) {
+                        minutes = Some(i64::from(h) * 60);
+                        i += usize::from(unit);
+                        words.pop();
+                        continue;
+                    }
+                }
+            }
         }
         if day == today {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
-                "pojutrze" => Some(today.add(2)),
-                _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
+                "today" | "dzisiaj" | "dziś" | "dzis" | "сегодня" => Some(today),
+                "tomorrow" | "jutro" | "завтра" => Some(today.add(1)),
+                "pojutrze" | "послезавтра" => Some(today.add(2)),
+                _ => DAYS.iter().position(|n| n.contains(&low.trim_end_matches('.'))).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })
                 }),
@@ -91,7 +103,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
-    if words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "@"].contains(&w.to_lowercase().as_str())) {
+    if words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "в", "во", "на", "@"].contains(&w.to_lowercase().as_str())) {
         words.pop();
     }
 }
@@ -113,9 +125,9 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" => 60,
-            "s" | "sec" | "secs" | "sek" => 1,
+            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "ч" | "час" | "часа" | "часов" => 3600,
+            "m" | "min" | "mins" | "minutes" | "minut" | "м" | "мин" | "минута" | "минуту" | "минуты" | "минут" => 60,
+            "s" | "sec" | "secs" | "sek" | "с" | "сек" | "секунда" | "секунду" | "секунды" | "секунд" => 1,
             _ => return None,
         };
         let secs = (num.replace(',', ".").parse::<f64>().ok()? * k as f64).round();
@@ -162,6 +174,19 @@ mod tests {
         assert_eq!(p("  "), None);
     }
     #[test]
+    fn russian_calendar_entries() {
+        let t = Date::new(2026, 12, 24); // Thursday
+        let p = |s: &str| parse(s, t).map(|e| (e.title, e.day, e.minutes));
+        assert_eq!(p("Завтра в 15:30 врач"), Some(("врач".into(), t.add(1), Some(930))));
+        assert_eq!(p("Встреча во вторник в 9"), Some(("Встреча".into(), t.add(5), Some(540))));
+        assert_eq!(p("В 11 часов совещание"), Some(("совещание".into(), t, Some(660))));
+        assert_eq!(p("Обед в пятницу в 13:00"), Some(("Обед".into(), t.add(1), Some(780))));
+        assert_eq!(p("Поезд пн. 08:20"), Some(("Поезд".into(), t.add(4), Some(500))));
+        assert_eq!(p("Планы на послезавтра"), Some(("Планы".into(), t.add(2), None)));
+        assert_eq!(p("Купить 2 билета сегодня"), Some(("Купить 2 билета".into(), t, None)));
+        assert_eq!(p("Сдать проект в 2 этапа"), Some(("Сдать проект в 2 этапа".into(), t, None)));
+    }
+    #[test]
     fn durations() {
         for (s, v) in [
             ("25", 1500),
@@ -179,6 +204,12 @@ mod tests {
             ("0.5 h 10m", 2400),
             ("1..5h", 0),
             ("1.5", 0),
+            ("1 час 30 минут", 5400),
+            ("2ч5м10с", 7510),
+            ("1,5 ч", 5400),
+            ("90 СЕК.", 90),
+            ("1 минуту 2 секунды", 62),
+            ("25 часов", 0),
         ] {
             assert_eq!(duration(s).unwrap_or(0), v, "{s}");
         }

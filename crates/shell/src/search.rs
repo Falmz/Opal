@@ -106,8 +106,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
-        if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
+    if words.len() > 1 && ["timer", "minutnik", "таймер"].contains(&words[0].to_lowercase().as_str()) {
+        let start = if words[1].to_lowercase() == "на" { 2 } else { 1 };
+        if let Some(s) = quickadd::duration(&words[start..].join(" ")) {
             v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
         }
     }
@@ -182,7 +183,7 @@ pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
@@ -199,6 +200,14 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn russian_timer_and_app_search() {
+        let mut st = state();
+        st.apps.push(smooth_platform::apps::App { id: "report".into(), name: "Отчёт".into(), ..Default::default() });
+        assert!(matches!(results(&st, "Таймер на 1 час 5 минут")[0].act, Act::Timer(3900)));
+        assert!(matches!(results(&st, "таймер 10")[0].act, Act::Timer(600)));
+        assert!(matches!(&results(&st, "ОТЧЕТ")[0].act, Act::Launch(id) if id == "report"));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {
@@ -234,13 +243,22 @@ mod tests {
                     walk(&f.path(), out);
                 } else if f.path().extension().is_some_and(|e| e == "rs") {
                     let s = std::fs::read_to_string(f.path()).unwrap();
-                    out.extend(s.split("tr(\"").skip(1).filter_map(|t| Some(t[..t.find("\")")?].to_string())));
+                    let source = s.split("mod tests {").next().unwrap_or_default();
+                    for (i, prefix) in source.match_indices("tr(\"") {
+                        if source[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                            continue;
+                        }
+                        if let Some((key, _)) = source[i + prefix.len()..].split_once('"') {
+                            out.push(key.to_owned());
+                        }
+                    }
                 }
             }
         }
         let mut all: Vec<String> = PAGES.iter().map(|p| p.0.to_string()).collect();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-        all.retain(|t| !t.contains("\").skip"));
+        let shell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        walk(&shell.join("src"), &mut all);
+        walk(&shell.join("../core/src"), &mut all);
         assert!(all.len() > 300);
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");

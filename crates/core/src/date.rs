@@ -103,25 +103,34 @@ pub fn countdown(secs: i64) -> String {
     }
 }
 
-/// `4h 13m`, `8m`, `20s`.
+/// `4h 13m`, `8m`, `20s`, or `4 ч 13 мин`, `8 мин`, `20 с`.
 pub fn span(secs: i64) -> String {
+    let (days, hours, minutes, seconds) = if crate::i18n::russian() { (" дн.", " ч", " мин", " с") } else { ("d", "h", "m", "s") };
     if (1..60).contains(&secs) {
-        return format!("{secs}s");
+        return format!("{secs}{seconds}");
     }
     let m = (secs.max(0) + 30) / 60;
+    if crate::i18n::russian() && m >= 60 {
+        if m % 1440 == 0 {
+            return format!("{}{days}", m / 1440);
+        }
+        if m < 1440 && m % 60 == 0 {
+            return format!("{}{hours}", m / 60);
+        }
+    }
     if m >= 1440 {
-        format!("{}d {}h", m / 1440, m / 60 % 24)
+        format!("{}{days} {}{hours}", m / 1440, m / 60 % 24)
     } else if m >= 60 {
-        format!("{}h {}m", m / 60, m % 60)
+        format!("{}{hours} {}{minutes}", m / 60, m % 60)
     } else {
-        format!("{m}m")
+        format!("{m}{minutes}")
     }
 }
 
 /// The same without rounding, for what somebody has asked for: `1m 30s`.
 pub fn exact(secs: i64) -> String {
     match secs {
-        61..3600 if secs % 60 != 0 => format!("{}m {}s", secs / 60, secs % 60),
+        61..3600 if secs % 60 != 0 => format!("{} {}", span(secs / 60 * 60), span(secs % 60)),
         _ => span(secs),
     }
 }
@@ -139,6 +148,20 @@ mod tests {
         assert_eq!(Date::new(2026, 12, 24).week_start(false), Date::new(2026, 12, 20));
         assert_eq!(Date::new(2026, 1, 31).add_months(1), Date::new(2026, 2, 28));
         assert_eq!(Date::new(2026, 1, 15).add_months(-1), Date::new(2025, 12, 15));
+    }
+    #[test]
+    fn russian_duration_units() {
+        use crate::{config::Lang, i18n};
+        let previous = i18n::language();
+        i18n::set_language(Lang::Ru);
+        assert_eq!(span(4 * 3600 + 13 * 60), "4 ч 13 мин");
+        assert_eq!(span(DAY + 7200), "1 дн. 2 ч");
+        assert_eq!(span(DAY), "1 дн.");
+        assert_eq!(span(7200), "2 ч");
+        assert_eq!(span(59), "59 с");
+        assert_eq!(exact(90), "1 мин 30 с");
+        assert_eq!(exact(3599), "59 мин 59 с");
+        i18n::set_language(previous);
     }
     #[test]
     fn formats() {

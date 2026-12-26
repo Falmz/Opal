@@ -9,7 +9,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::i18n::{plural, russian, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -96,7 +96,7 @@ fn detail(st: &State, i: Island) -> String {
         Island::Cpu => percent(s.cpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {} {}", d.letter, bytes(d.free), tr("free")),
-            DiskShows::Activity => format!("{}: {} {}", d.letter, percent(d.busy), tr("active")),
+            DiskShows::Activity => format!("{}: {}", d.letter, disk_activity(d.busy)),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::BatteryHub => match st.battery_hub.phase {
@@ -188,7 +188,15 @@ pub fn limit(ai: &Ai, used: f32) -> String {
     }
 }
 pub fn speed(v: f64) -> String {
-    format!("{}/s", bytes(v as u64))
+    format!("{}/{}", bytes(v as u64), tr("s"))
+}
+
+pub(super) fn disk_activity(busy: f32) -> String {
+    if russian() {
+        format!("{} {}", tr("active"), percent(busy))
+    } else {
+        format!("{} {}", percent(busy), tr("active"))
+    }
 }
 
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
@@ -212,6 +220,7 @@ pub(super) fn device_level(d: &Device) -> String {
         "Good" => tr("Good").into(),
         "Full" => tr("Full").into(),
         "Charging" => tr("Charging").into(),
+        "waiting for battery level" if russian() => "Ожидание".into(),
         "" => d.percent.map_or_else(|| "–".into(), |p| format!("{p}%")),
         other => other.to_string(),
     }
@@ -236,12 +245,13 @@ pub(super) fn device_state(d: &Device) -> &'static str {
 }
 
 fn device_summary(d: &Device) -> String {
+    let name = d.display_name(russian());
     let level = device_level(d);
     let state = device_state(d);
     if state.is_empty() {
-        format!("{}  {level}", d.name)
+        format!("{name}  {level}")
     } else {
-        format!("{}  {level} · {state}", d.name)
+        format!("{name}  {level} · {state}")
     }
 }
 
@@ -485,7 +495,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.sized(&speed(v), if russian() { "88,8 МБ/с" } else { "88.8 MB/s" }, 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
@@ -591,7 +601,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let open = if t.windows.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], ["окно", "окна", "окон"]))
+            };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -692,8 +706,14 @@ fn pill(f: &mut Flow, st: &State) {
             let n = list.len() as u64;
             let title = match n {
                 1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
+                _ if waits => plural(
+                    n,
+                    "agent waits for you",
+                    "agents wait for you",
+                    ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"],
+                    ["агент ждёт ответа", "агента ждут ответа", "агентов ждут ответа"],
+                ),
+                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"], ["агент работает", "агента работают", "агентов работают"]),
             };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {
@@ -844,7 +864,7 @@ fn pill(f: &mut Flow, st: &State) {
             let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
             f.gap(8.0);
-            f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+            f.text(&if min > 0 { format!("{} {min} {}", tr("in"), tr("min")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
             f.gap(18.0);
         }
     }

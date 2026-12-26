@@ -1,8 +1,8 @@
 //! The calculator inside search: `2*(3+4)`, `sqrt(2)`, `15% of 80`.
 
 pub fn eval(src: &str) -> Option<f64> {
-    let s = src.trim().trim_end_matches('=').replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*");
-    if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") {
+    let s = src.trim().trim_end_matches('=').to_lowercase().replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*").replace(" от ", "*");
+    if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") && !s.contains("пи") {
         return None;
     }
     // A bare number is not a calculation.
@@ -21,7 +21,12 @@ pub fn show(v: f64) -> String {
     let s = format!("{v:.10}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     // What rounds away to nothing has no sign either: `1-0.9-0.1` is a hair below zero.
-    if s == "-0" { "0" } else { s }.to_string()
+    let s = if s == "-0" { "0" } else { s };
+    if crate::i18n::russian() {
+        s.replace('.', ",")
+    } else {
+        s.to_string()
+    }
 }
 
 struct P {
@@ -106,12 +111,12 @@ impl P {
         if self.i > s {
             return self.c[s..self.i].iter().collect::<String>().parse().ok();
         }
-        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+        while self.peek().is_some_and(char::is_alphabetic) {
             self.i += 1;
         }
         let name: String = self.c[s..self.i].iter().collect();
         match name.as_str() {
-            "pi" => return Some(std::f64::consts::PI),
+            "pi" | "пи" => return Some(std::f64::consts::PI),
             "e" => return Some(std::f64::consts::E),
             _ => {}
         }
@@ -123,14 +128,14 @@ impl P {
             return None;
         }
         Some(match name.as_str() {
-            "sqrt" => v.sqrt(),
+            "sqrt" | "корень" => v.sqrt(),
             "sin" => v.sin(),
             "cos" => v.cos(),
             "tan" => v.tan(),
             "ln" => v.ln(),
             "log" => v.log10(),
-            "abs" => v.abs(),
-            "round" => v.round(),
+            "abs" | "модуль" => v.abs(),
+            "round" | "округлить" => v.round(),
             _ => return None,
         })
     }
@@ -139,6 +144,16 @@ impl P {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn russian_calculator() {
+        use crate::{config::Lang, i18n};
+        let previous = i18n::language();
+        i18n::set_language(Lang::Ru);
+        assert_eq!(eval("15% от 70").map(show).as_deref(), Some("10,5"));
+        assert_eq!(eval("Корень(9) + 1,5").map(show).as_deref(), Some("4,5"));
+        assert_eq!(eval("округлить(пи)"), Some(3.0));
+        i18n::set_language(previous);
+    }
     #[test]
     fn works() {
         let ok = |s: &str, v: &str| assert_eq!(eval(s).map(show).as_deref(), Some(v), "{s}");

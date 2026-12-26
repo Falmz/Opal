@@ -13,6 +13,7 @@ pub fn fold(c: char) -> char {
         'ú' | 'ù' | 'û' | 'ü' | 'ů' => 'u',
         'ź' | 'ż' | 'ž' => 'z',
         'ý' | 'ÿ' => 'y',
+        'ё' => 'е',
         c => c,
     }
 }
@@ -86,10 +87,12 @@ pub fn shortcut(query: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let (name, base) = match key.to_lowercase().as_str() {
-        "yt" => ("YouTube", "https://www.youtube.com/results?search_query="),
-        "gh" => ("GitHub", "https://github.com/search?q="),
+        "yt" | "ютуб" => ("YouTube", "https://www.youtube.com/results?search_query="),
+        "gh" | "гитхаб" => ("GitHub", "https://github.com/search?q="),
+        "вики" | "википедия" => ("Википедия", "https://ru.wikipedia.org/w/index.php?search="),
+        "wiki" | "w" if crate::i18n::russian() => ("Википедия", "https://ru.wikipedia.org/w/index.php?search="),
         "wiki" | "w" => ("Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
-        "maps" => ("Google Maps", "https://www.google.com/maps/search/"),
+        "maps" | "карты" => (if crate::i18n::russian() { "Google Карты" } else { "Google Maps" }, "https://www.google.com/maps/search/"),
         "so" => ("Stack Overflow", "https://stackoverflow.com/search?q="),
         "crates" => ("crates.io", "https://crates.io/search?q="),
         _ => return None,
@@ -111,9 +114,9 @@ pub fn as_url(q: &str) -> Option<String> {
         return (q.len() > 10).then(|| q.to_string());
     }
     let host = q.split('/').next()?;
-    let tld = host.rsplit('.').next()?;
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
-    (host.contains('.') && !host.starts_with('.') && known.contains(&tld)).then(|| format!("https://{q}"))
+    let tld = host.rsplit('.').next()?.to_lowercase();
+    let known = ["com", "org", "net", "io", "dev", "pl", "ru", "рф", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
+    (host.contains('.') && !host.starts_with('.') && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
 #[cfg(test)]
@@ -129,6 +132,8 @@ mod tests {
         assert_eq!(best("vsc", &apps), Some("Visual Studio Code"));
         assert_eq!(best("code", &apps), Some("Visual Studio Code"));
         assert_eq!(best("zrodlo", &apps), Some("Źródło"));
+        assert_eq!(best("РАСЧЕТ", &["Расчёт", "Заметки"]), Some("Расчёт"));
+        assert_eq!(score("ёлка", "ЕЛКА"), score("елка", "ёлка"));
         assert_eq!(best("edge mic", &apps), Some("Microsoft Edge"));
         assert_eq!(best("dscrd", &apps), Some("Discord"));
         assert_eq!(best("qqq", &apps), None);
@@ -138,9 +143,13 @@ mod tests {
     #[test]
     fn urls_and_shortcuts() {
         assert_eq!(as_url("github.com/x").as_deref(), Some("https://github.com/x"));
+        assert_eq!(as_url("пример.РФ").as_deref(), Some("https://пример.РФ"));
+        assert_eq!(as_url("example.ru").as_deref(), Some("https://example.ru"));
         assert_eq!(as_url("notes.txt"), None);
         assert_eq!(as_url("hello world.com"), None);
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
+        assert_eq!(shortcut("Ютуб музыка"), shortcut("yt музыка"));
+        assert_eq!(shortcut("вики ёж").unwrap().1, "https://ru.wikipedia.org/w/index.php?search=%D1%91%D0%B6");
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
     }
 }
