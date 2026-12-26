@@ -6,6 +6,8 @@ This fork of [Smooth](https://github.com/fursonek/smooth) embeds the device read
 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41).
 One executable shows wireless battery levels alongside your other islands.
 
+[Download for Windows 11 x64](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe) · [Релизы и архив с инструкцией](https://github.com/Falmz/smooth/releases/latest)
+
 <p align="center"><img src="docs/images/batteryhub.png" width="420" alt="BatteryHub panel with example readings for a mouse, controller, earbuds and keyboard"></p>
 
 The bar shows up to two live readings, or one on a narrow screen. It gives priority to devices running low.

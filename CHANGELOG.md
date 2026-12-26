@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0
+
+### Smooth + BatteryHub для Windows 11 x64
+
+- На панели Smooth теперь виден заряд беспроводных мышей, клавиатур, наушников и геймпадов. Нажмите на BatteryHub, чтобы посмотреть все устройства и обновить показания.
+- В разделе **Настройки → Панель → Виджеты** можно отключить BatteryHub. Опрос устройств при этом остановится.
+- Русский язык доступен во всём интерфейсе Smooth и BatteryHub. Выберите **Settings → General → Language → Русский** или оставьте автоматический выбор на русскоязычной Windows.
+- Поиск понимает запросы вроде «таймер на 15 минут». В календарь можно добавить событие фразой «Завтра в 15:30 врач».
+
+### Первый запуск
+
+Скачайте **smooth.exe** и запустите его с параметром `--try`, чтобы попробовать Smooth рядом с панелью задач Windows. Для обычного запуска откройте файл без параметров. Отдельно устанавливать BatteryHub не нужно.
+
+[Инструкция на русском](https://github.com/Falmz/smooth/blob/v0.6.0/docs/BatteryHub.ru.md) · [Поддерживаемые устройства](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md)
+
 ## 0.5.0
 
 ### New
