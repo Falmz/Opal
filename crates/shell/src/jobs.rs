@@ -28,6 +28,7 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    Batteries(crate::battery::Snapshot),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),

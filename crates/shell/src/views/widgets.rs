@@ -1,5 +1,6 @@
 //! The panels that open above the smaller islands.
 use super::bar::*;
+use crate::battery::{Device, Phase as BatteryPhase};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
@@ -30,6 +31,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::BatteryHub => (386.0, (PAD * 2.0 + BATTERY_HEAD + battery_height(st)).min(max).min(536.0)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -130,6 +132,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
+        Island::BatteryHub => batteries(ui, a),
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -158,6 +161,85 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         _ => {}
+    }
+}
+
+const BATTERY_HEAD: f32 = 42.0;
+const BATTERY_GAP: f32 = 8.0;
+
+fn battery_row_height(d: &Device) -> f32 {
+    if d.connected && !d.detail.is_empty() {
+        86.0
+    } else {
+        66.0
+    }
+}
+
+fn battery_height(st: &State) -> f32 {
+    let hub = &st.battery_hub;
+    if hub.devices.is_empty() || !matches!(hub.phase, BatteryPhase::Ready) {
+        return 110.0;
+    }
+    hub.devices.iter().map(battery_row_height).sum::<f32>() + (hub.devices.len() - 1) as f32 * BATTERY_GAP
+}
+
+fn batteries(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let hub = &st.battery_hub;
+    let mut head = a.cut_top(BATTERY_HEAD);
+    head.h = 30.0;
+    if !st.battery_busy {
+        let label = tr("Refresh");
+        let width = ui.p.measure(label, 13.0, 600).ceil() + 46.0;
+        ui.button(head.cut_right(width), Some('\u{E72C}'), label, Kind::Normal, Act::RefreshBatteries);
+    } else if !matches!(hub.phase, BatteryPhase::Loading) {
+        ui.right(tr("Refreshing…"), head.cut_right(110.0), 12.5, 400, c.dim);
+    }
+    let branding = ui.p.measure("BatteryHub", 15.0, 600).ceil() + 10.0;
+    ui.text("BatteryHub", head.cut_left(branding), 15.0, 600, c.text);
+    match hub.phase {
+        BatteryPhase::Loading => ui.empty(a, g::BATTERY[5], tr("Looking for devices…"), ""),
+        BatteryPhase::Failed => ui.empty(a, g::INFO, tr("Could not read batteries"), tr("Refresh to try again")),
+        _ if hub.devices.is_empty() => ui.empty(a, g::BLUETOOTH, tr("No supported devices found"), tr("Connect or wake a device, then refresh")),
+        _ => {
+            let count = plural(hub.devices.len() as u64, "device", "devices", ["urządzenie", "urządzenia", "urządzeń"]);
+            ui.text(&count, head, 12.5, 400, c.dim);
+            ui.out.body = Some((a, battery_height(st)));
+        }
+    }
+}
+
+fn battery_row(ui: &mut Ui, r: Rect, d: &Device) {
+    let c = ui.c;
+    let col = device_color(&c, d);
+    ui.card(r);
+    let mut a = r.inset(14.0, 0.0);
+    let ring = a.cut_left(42.0);
+    if let Some(p) = d.percent.filter(|_| d.connected) {
+        ui.p.ring(ring.cx(), ring.cy(), 19.0, 3.3, p as f32 / 100.0, col, c.track);
+    } else {
+        ui.p.circle(ring.cx(), ring.cy(), 20.0, c.track);
+    }
+    ui.p.icon(d.glyph, ring, 17.0, if d.connected { c.text } else { c.faint });
+    a.cut_left(13.0);
+    let label = device_level(d);
+    let width = (ui.p.measure(&label, 16.0, 600).ceil() + 4.0).min(112.0);
+    ui.right(&label, a.cut_right(width), 16.0, 600, if col == c.accent { c.text } else { col });
+    a.cut_right(9.0);
+    a.cut_top(11.0);
+    ui.text(&d.name, a.cut_top(22.0), 14.0, 600, c.text);
+    let mut sub = a.cut_top(20.0);
+    let state = device_state(d);
+    if !state.is_empty() {
+        let width = ui.p.measure(state, 12.0, 400).ceil() + 2.0;
+        ui.text(state, sub.cut_left(width), 12.0, 400, if col == c.good { c.good } else { c.dim });
+        if !d.via.is_empty() {
+            ui.center("·", sub.cut_left(12.0), 12.0, 400, c.faint);
+        }
+    }
+    ui.text(&d.via, sub, 12.0, 400, c.dim);
+    if d.connected && !d.detail.is_empty() {
+        ui.text(&d.detail, a.cut_top(20.0), 12.0, 400, c.dim);
     }
 }
 
@@ -526,6 +608,13 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::BatteryHub) {
+        for d in &st.battery_hub.devices {
+            battery_row(ui, a.cut_top(battery_row_height(d)), d);
+            a.cut_top(BATTERY_GAP);
+        }
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {
@@ -562,6 +651,46 @@ mod tests {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
+    }
+
+    fn headset() -> Device {
+        Device { glyph: g::HEADPHONES, name: "Headset".into(), via: "Bluetooth".into(), percent: Some(0), connected: true, ..Default::default() }
+    }
+
+    #[test]
+    fn battery_zero_coarse_unknown_and_cached_are_distinct() {
+        let c = example().pal;
+        let mut d = headset();
+        assert_eq!(device_level(&d), "0%");
+        assert_eq!(device_color(&c, &d), c.bad);
+        d.charging = true;
+        assert_eq!(device_color(&c, &d), c.good);
+        d.cached = true;
+        assert_eq!(device_state(&d), tr("Last reading"));
+        assert_eq!(device_color(&c, &d), c.faint);
+        let mut d = Device { percent: Some(25), level: "Low".into(), ..headset() };
+        assert_eq!(device_level(&d), tr("Low"));
+        assert_eq!(device_color(&c, &d), c.warn);
+        d.connected = false;
+        assert_eq!(device_level(&d), "–");
+        assert_eq!(device_state(&d), tr("Not connected"));
+        let d = Device { percent: None, ..headset() };
+        assert_eq!(device_state(&d), tr("Not available"));
+    }
+
+    #[test]
+    fn battery_panel_fits_detail_lines_and_scrolls_on_short_screens() {
+        let mut st = example();
+        let ctx = Ctx { w: 800.0, h: 480.0, monitor: 1, apps: 1 };
+        let panel = What::Widget(Island::BatteryHub);
+        st.battery_hub.phase = BatteryPhase::Ready;
+        st.battery_hub.devices.push(headset());
+        let h = size(&st, ctx, &panel).1;
+        st.battery_hub.devices[0].detail = "L 82%, R 70%".into();
+        assert_eq!(size(&st, ctx, &panel).1, h + 20.0);
+        st.battery_hub.devices.extend((0..9).map(|_| headset()));
+        assert!(battery_height(&st) > ctx.h);
+        assert_eq!(size(&st, ctx, &panel).1, ctx.h - 90.0);
     }
 
     #[test]

@@ -107,6 +107,22 @@ mod tests {
         Gfx::fonts().unwrap()
     }
     #[test]
+    fn battery_island_adapts_to_screen_width_and_can_be_disabled() {
+        use batteryhub::DeviceStatus;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.battery_hub = crate::battery::Snapshot::ready(vec![DeviceStatus { percent: 80, ..Default::default() }, DeviceStatus { percent: 20, ..Default::default() }]);
+        let width = |ctx: Ctx| bar::size(&st, &sh, ctx, Island::BatteryHub).0;
+        let wide = width(ctx);
+        ctx.w = 960.0;
+        assert!(width(ctx) < wide);
+        let has_hub = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).iter().any(|(i, _)| *i == Island::BatteryHub);
+        assert!(has_hub(&st, &mut ctx));
+        st.cfg.bar.order.retain(|i| *i != Island::BatteryHub);
+        assert!(!has_hub(&st, &mut ctx));
+    }
+
+    #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);

@@ -1,6 +1,22 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
+<h1 align="center">Smooth + BatteryHub</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+
+This fork of [Smooth](https://github.com/fursonek/smooth) embeds the device readers from
+[BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41).
+One executable shows wireless battery levels alongside your other islands.
+
+<p align="center"><img src="docs/images/batteryhub.png" width="420" alt="BatteryHub panel with example readings for a mouse, controller, earbuds and keyboard"></p>
+
+The bar shows up to two live readings, or one on a narrow screen. It gives priority to devices running low.
+Click the island for all devices and **Refresh**. Move it by dragging, or switch it off in
+**Settings → Bar → Islands → BatteryHub**. [Build and run](#getting-it) · [Инструкция на русском](docs/BatteryHub.ru.md)
+
+The embedded library polls local devices on a worker thread about once a minute while you are active.
+Polling pauses during inactivity and when Smooth steps aside for a game. Disabling the island stops future reads.
+Device support depends on the hardware and connection. See the [device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
+The separate BatteryHub taskbar, add-ons, history and hardware controls are outside this integration.
+BatteryHub is GPL-3.0-or-later. This fork uses [GPL-3.0](LICENSE). See [third-party notices](BATTERYHUB-NOTICES.md).
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -100,29 +116,38 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+On Windows 11 x64, install [Rust](https://rustup.rs) 1.99 or newer and the Visual Studio C++ build tools
+with a Windows SDK. Run `cargo build --release --locked -p smooth-shell` in this repository.
+The executable is `target\release\smooth.exe`. It includes the device readers. No separate BatteryHub installation is needed.
+
+If another Smooth is already running, right-click its bar and choose **Quit** before starting the fork.
+Both versions share the single-instance guard. To check your own devices while the original keeps running,
+use the first command to save a local PNG without starting a second shell.
 
 ```
+smooth.exe --render batteryhub-live batteries.png
 smooth.exe --try        beside the Windows taskbar, no keys taken
 smooth.exe              the real thing
 smooth.exe --install    copies it to your programs, with a shortcut
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
-Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
+The file is not signed, so Windows may warn about it the first time.
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand.
+`%LOCALAPPDATA%\Smooth`. The fork reads the original `config.toml` until it saves its own `config-batteryhub.toml`.
+The two versions share lists, clipboard data, login settings and the install location. Run the portable executable
+to keep the original installation. Set `SMOOTH_HOME` to a separate folder to isolate the data files.
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
+**Updates** use releases from [Falmz/smooth](https://github.com/Falmz/smooth/releases). When there is a new version, the pill says so. A click shows what is new, and *Update now* brings
 it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
 again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
 
 ## What it costs
 
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
+The following figures were measured by the original Smooth project before adding BatteryHub.
+Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026.
 
 | | |
 |---|---|
@@ -144,7 +169,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/Falmz/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |

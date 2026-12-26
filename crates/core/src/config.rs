@@ -100,6 +100,7 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    BatteryHub,
     Ai,
     Github,
     ScreenTime,
@@ -108,8 +109,21 @@ pub enum Island {
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::BatteryHub,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Tray,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -324,7 +338,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, BatteryHub, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -389,6 +403,29 @@ impl Ai {
     }
 }
 impl Config {
+    /// Keep the original's order readable by versions that don't know the BatteryHub island.
+    pub const FILE: &'static str = "config-batteryhub.toml";
+
+    pub fn for_shell(dir: &Path) -> Config {
+        let path = dir.join(Self::FILE);
+        if path.exists() {
+            return Self::load(&path);
+        }
+        // Read the existing profile without ever writing to it, even if its TOML is broken.
+        let Some(original) = crate::store::read(&dir.join("config.toml")) else { return Self::default() };
+        Self::from_original(&original)
+    }
+
+    fn from_original(text: &str) -> Config {
+        let mut c = Self::parse(text);
+        let order = &mut c.bar.order;
+        if !order.contains(&Island::BatteryHub) {
+            let at = order.iter().position(|i| matches!(i, Island::Status | Island::Tray)).unwrap_or(0);
+            order.insert(at, Island::BatteryHub);
+        }
+        c
+    }
+
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
         let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
@@ -456,6 +493,19 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_island_is_added_only_on_import() {
+        use Island::*;
+        let mut c = Config::from_original("[bar]\norder = ['disk', 'tray', 'status', 'pill', 'apps']\nmagnify = false");
+        assert_eq!(c.bar.order, [Disk, BatteryHub, Tray, Status, Pill, Apps]);
+        assert!(!c.bar.magnify);
+        assert_eq!(Config::from_original(&toml::to_string(&c).unwrap()), c);
+        c.bar.order.retain(|i| *i != BatteryHub);
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()), c);
+        assert!(Config::default().bar.order.contains(&BatteryHub));
+        assert!(Island::ALL.contains(&BatteryHub) && !BatteryHub.fixed());
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

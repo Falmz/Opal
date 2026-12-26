@@ -39,6 +39,7 @@ pub enum Tick {
     Minute,
     Second,
     Stats,
+    Batteries,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -229,7 +230,7 @@ pub fn file(name: &str) -> PathBuf {
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::load(&file("config.toml"));
+        let cfg = Config::for_shell(&util::data_dir());
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -461,6 +462,12 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
+        if !self.st.cfg.bar.order.contains(&Island::BatteryHub) {
+            self.cancel(Tick::Batteries);
+            self.st.battery_hub = Default::default();
+        } else if !self.st.battery_busy && !self.waiting(Tick::Batteries) {
+            self.after(Tick::Batteries, 250);
+        }
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
@@ -509,6 +516,23 @@ impl App {
         }
     }
 
+    pub fn refresh_batteries(&mut self, manual: bool) {
+        if self.st.battery_busy || !self.st.cfg.bar.order.contains(&Island::BatteryHub) {
+            return;
+        }
+        // A few receivers answer battery requests with input reports. Give Windows
+        // a chance to sleep and leave games alone until the user returns.
+        if !manual && (self.game || !self.visible || util::idle_seconds() >= 25) {
+            self.later(Tick::Batteries, 10_000);
+            return;
+        }
+        self.cancel(Tick::Batteries);
+        self.st.battery_busy = true;
+        self.dirty |= topic::BATTERIES;
+        let rescan = manual || self.st.battery_hub.phase != crate::battery::Phase::Ready;
+        crate::battery::request(&self.link, rescan);
+    }
+
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Minute => {
@@ -524,6 +548,7 @@ impl App {
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
+            Tick::Batteries => self.refresh_batteries(false),
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory)) => Some(true),
@@ -899,6 +924,14 @@ impl App {
                 if !self.run.trial {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
+                }
+            }
+            Msg::Batteries(snapshot) => {
+                st.battery_busy = false;
+                if st.cfg.bar.order.contains(&Island::BatteryHub) {
+                    st.battery_hub = snapshot;
+                    self.dirty |= topic::BATTERIES;
+                    self.later(Tick::Batteries, 60_000);
                 }
             }
             Msg::Stats(s, top) => {
@@ -1561,6 +1594,7 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::BatteryHub) if self.st.battery_hub.phase == crate::battery::Phase::Loading => self.refresh_batteries(true),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -1997,7 +2031,7 @@ impl App {
         let st = &self.st;
         let mut ok = true;
         if u.config {
-            ok &= st.cfg.save(&file("config.toml")).is_ok();
+            ok &= st.cfg.save(&file(Config::FILE)).is_ok();
         }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();

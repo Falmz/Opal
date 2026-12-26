@@ -12,6 +12,7 @@ name = "smooth"
 path = "src/main.rs"
 
 [dependencies]
+batteryhub = { git = "https://github.com/ferloom/Wireless-Device-Battery-Monitor.git", rev = "ed292953dd4254bf6f9b9908586c2084516f6d41" }
 smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true

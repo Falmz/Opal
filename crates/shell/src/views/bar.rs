@@ -1,4 +1,5 @@
 //! The bar: the islands and the pill at rest.
+use crate::battery::{Device, Phase as BatteryPhase};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -75,8 +76,14 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
-        // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        s.tip = match i {
+            Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
+            Island::BatteryHub => {
+                let tip = st.battery_hub.live().take(battery_slots(ctx)).map(device_summary).collect::<Vec<_>>().join("  ·  ");
+                Some(if tip.is_empty() { s.detail.clone() } else { tip })
+            }
+            _ => None,
+        };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
@@ -92,6 +99,12 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Activity => format!("{}: {} {}", d.letter, percent(d.busy), tr("active")),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::BatteryHub => match st.battery_hub.phase {
+            BatteryPhase::Loading => tr("Looking for devices…").into(),
+            BatteryPhase::Failed => tr("Could not read batteries").into(),
+            _ if st.battery_hub.devices.is_empty() => tr("No supported devices found").into(),
+            _ => st.battery_hub.devices.iter().map(device_summary).collect::<Vec<_>>().join(", "),
+        },
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -131,6 +144,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
+        Island::BatteryHub => w("BatteryHub"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
@@ -183,6 +197,114 @@ fn gauge(f: &mut Flow, v: f32, glyph: char) {
         ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
         ui.p.icon(glyph, r, 10.0, c.dim);
     });
+}
+
+/// A coarse driver reading (e.g. an Xbox controller's "Medium") is not an exact percentage.
+pub(super) fn device_level(d: &Device) -> String {
+    if !d.connected {
+        return "–".into();
+    }
+    match d.level.as_str() {
+        "Empty" => tr("Empty").into(),
+        "Critical" => tr("Critical").into(),
+        "Low" => tr("Low").into(),
+        "Medium" => tr("Medium").into(),
+        "Good" => tr("Good").into(),
+        "Full" => tr("Full").into(),
+        "Charging" => tr("Charging").into(),
+        "" => d.percent.map_or_else(|| "–".into(), |p| format!("{p}%")),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn device_state(d: &Device) -> &'static str {
+    if !d.connected {
+        tr("Not connected")
+    } else if d.asleep {
+        tr("Asleep")
+    } else if d.cached {
+        tr("Last reading")
+    } else if d.full {
+        tr("Fully charged")
+    } else if d.charging && d.level != "Charging" {
+        tr("Charging")
+    } else if d.percent.is_none() && d.level.is_empty() {
+        tr("Not available")
+    } else {
+        ""
+    }
+}
+
+fn device_summary(d: &Device) -> String {
+    let level = device_level(d);
+    let state = device_state(d);
+    if state.is_empty() {
+        format!("{}  {level}", d.name)
+    } else {
+        format!("{}  {level} · {state}", d.name)
+    }
+}
+
+pub(super) fn device_color(c: &Palette, d: &Device) -> Color {
+    if !d.connected || d.asleep || d.cached {
+        c.faint
+    } else if d.full || d.charging {
+        c.good
+    } else if matches!(d.level.as_str(), "Empty" | "Critical") || d.percent.is_some_and(|p| p <= 10) {
+        c.bad
+    } else if d.level == "Low" || d.percent.is_some_and(|p| p <= 20) {
+        c.warn
+    } else {
+        c.accent
+    }
+}
+
+fn battery_slots(ctx: Ctx) -> usize {
+    if ctx.w < 1000.0 {
+        1
+    } else {
+        2
+    }
+}
+
+fn batteries(f: &mut Flow, st: &State, ctx: Ctx) {
+    let (hub, c) = (&st.battery_hub, f.c);
+    let count = hub.live().count();
+    let shown = count.min(battery_slots(ctx));
+    for (index, d) in hub.live().take(shown).enumerate() {
+        if index > 0 {
+            f.gap(10.0);
+        }
+        let col = device_color(&c, d);
+        f.add(25.0, |ui, r| {
+            if let Some(p) = d.percent {
+                ui.p.ring(r.cx(), r.cy(), 11.0, 2.3, p as f32 / 100.0, col, c.track);
+            }
+            ui.p.icon(d.glyph, r, if d.percent.is_some() { 12.0 } else { 16.0 }, c.text);
+        });
+        f.gap(7.0);
+        if d.charging && !d.full && d.level != "Charging" {
+            f.icon(g::BOLT, 12.0, col);
+            f.gap(2.0);
+        }
+        let label = device_level(d);
+        let width = f.sh.measure(&label, 13.0, 600, None).0.ceil().clamp(29.0, 74.0) + 1.0;
+        f.add(width, |ui, r| ui.text(&label, r, 13.0, 600, if col == c.bad || col == c.warn { col } else { c.text }));
+    }
+    if count > shown {
+        f.gap(6.0);
+        f.text(&format!("+{}", count - shown), 11.5, 600, c.dim);
+    } else if count == 0 {
+        let (glyph, label, color) = match hub.phase {
+            BatteryPhase::Loading => (g::BATTERY[5], "…", c.dim),
+            BatteryPhase::Failed => (g::INFO, "BatteryHub", c.warn),
+            _ if hub.devices.iter().any(|d| d.asleep) => (g::MOON, "–", c.dim),
+            _ => (g::BATTERY[0], "BatteryHub", c.dim),
+        };
+        f.icon(glyph, 17.0, color);
+        f.gap(6.0);
+        f.text(label, 12.5, 400, c.dim);
+    }
 }
 
 pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
@@ -317,6 +439,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     }
     f.gap(10.0);
     match i {
+        Island::BatteryHub => batteries(f, st, ctx),
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };

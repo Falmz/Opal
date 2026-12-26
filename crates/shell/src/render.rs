@@ -83,6 +83,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "batteryhub-live" | "batteryhub-live-bar" => {
+            st.battery_hub = crate::battery::preview();
+            if name.ends_with("-bar") {
+                What::Island(Island::BatteryHub)
+            } else {
+                What::Widget(Island::BatteryHub)
+            }
+        }
+        "batteryhub-empty" => {
+            st.battery_hub = crate::battery::Snapshot::ready(vec![]);
+            What::Widget(Island::BatteryHub)
+        }
+        "batteryhub-bar" => What::Island(Island::BatteryHub),
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -480,7 +493,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::BatteryHub, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -598,6 +611,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
+    use batteryhub::{DeviceKind, DeviceStatus};
+    let device = |kind, name: &str, via: &str, percent| DeviceStatus { kind, name: name.into(), via: via.into(), percent, ..Default::default() };
+    st.battery_hub = crate::battery::Snapshot::ready(vec![
+        device(DeviceKind::Mouse, "Logitech G PRO X", "2.4 GHz", 18),
+        DeviceStatus { charging: true, ..device(DeviceKind::Keyboard, "Keychron K3", "USB", 64) },
+        DeviceStatus { detail: "L: 91%, R: 87% · Case 72%".into(), ..device(DeviceKind::Earbuds, "AirPods Pro", "Bluetooth", 87) },
+        DeviceStatus { level_text: "Medium".into(), ..device(DeviceKind::Gamepad, "Xbox Wireless Controller", "XInput", 60) },
+    ]);
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
