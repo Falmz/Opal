@@ -612,11 +612,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
-            let draw = match ui.st.icon(key) {
-                Some(b) => Drawn::Icon(b, 1.0),
-                None => Drawn::Letter(name),
-            };
+            let draw = crate::bar_icons::app_icon(st, ctx.monitor, &t.id, &name);
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
             if !t.windows.is_empty() {
                 let w = if on {

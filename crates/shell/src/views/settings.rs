@@ -260,6 +260,28 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+            l.pick(
+                tr("Icon style"),
+                match cfg.bar.icon_style {
+                    IconStyle::Original => tr("Keep the original shapes and colours"),
+                    IconStyle::Smooth => tr("Embossed icons match the light or dark theme"),
+                    IconStyle::Wallpaper => tr("Icon colours follow the wallpaper"),
+                },
+                picks!(cfg.bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper),
+            );
+            if !st.tasks.is_empty() {
+                if let Some(q) = l.row(tr("Icon preview"), "", 260.0).filter(|r| l.ui.p.sees(*r)) {
+                    let monitor = l.ui.ctx.monitor;
+                    let tasks = st.tasks_on(monitor);
+                    let ids = &tasks[..tasks.len().min(6)];
+                    let size = cfg.bar.icon_size;
+                    for (n, task) in ids.iter().enumerate() {
+                        let x = q.right() - (ids.len() - n) as f32 * super::bar::SLOT;
+                        let icon = crate::bar_icons::app_icon(st, monitor, &task.id, &st.app_name(&task.id));
+                        draw_sprite(l.ui.p, &l.ui.c, &icon, rect(x, q.y, super::bar::SLOT, q.h).center(size, size));
+                    }
+                }
+            }
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
                 let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
@@ -461,7 +483,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("Smooth gets updates from Falmz/smooth on GitHub. You can turn off update checks or automatic installation under About. Weather from Open-Meteo, calendars you add and public GitHub activity are optional. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -471,13 +493,17 @@ fn rows(l: &mut List, p: Page) {
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                (Stage::Pending, _) => l.button(&title, tr("Update downloaded. Waiting for the PC to be idle."), tr("See what is new"), Act::Open(What::Update)),
                 (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.toggle(tr("Look for new versions"), tr("Checks Falmz/smooth on GitHub every 6 hours"), cfg.general.updates, |c| c.general.updates ^= true);
+            if cfg.general.updates {
+                l.toggle(tr("Install automatically"), tr("Smooth restarts to install updates when the PC is idle"), cfg.general.auto_install, |c| c.general.auto_install ^= true);
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

@@ -17,8 +17,6 @@ use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WIND
 /// What came of looking for a new version.
 pub enum Answer {
     Newest(Release),
-    /// There is no release, or none this program could use.
-    Nothing,
     Silence,
 }
 
@@ -43,34 +41,28 @@ pub fn clean() {
     }
 }
 
-/// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// Smooth itself never sees a password or a token.
-fn gh(args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
-    out.status.success().then_some(out.stdout)
-}
-
 pub fn look(link: &Link) {
     let link = link.clone();
-    thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
-        let text = match web::get(&format!("https://api.github.com/{path}")) {
-            Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
-            r => r.map(Some),
-        };
-        link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
-            Err(_) => Answer::Silence,
-        }));
-    });
+    thread("update", move || link.send(Msg::Release(latest(|url| web::get(url).ok()))));
 }
 
-/// Fetch it and put it in place. When that has worked, this program only has to end.
-pub fn fetch(link: &Link, r: Release, trial: bool) {
+fn latest(mut get: impl FnMut(&str) -> Option<String>) -> Answer {
+    // The anonymous API quota is shared by everyone on the same public IP.
+    // Releases also carry a public copy of the metadata, subject to the same checks.
+    for url in [format!("https://api.github.com/repos/{REPO}/releases/latest"), format!("https://github.com/{REPO}/releases/latest/download/smooth-update.json")] {
+        if let Some(r) = get(&url).and_then(|json| release::read(&json)) {
+            return Answer::Newest(r);
+        }
+    }
+    Answer::Silence
+}
+
+/// Prepare the replacement off the UI thread, but let the UI decide when to restart.
+pub fn fetch(link: &Link, r: Release, automatic: bool) {
     let link = link.clone();
     thread("update", move || {
-        let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));
-        link.send(Msg::Updated(done));
+        let done = bytes(&link, &r).and_then(|b| prepare(&exe(), &b, &r));
+        link.send(Msg::Prepared(done, automatic));
     });
 }
 fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
@@ -82,20 +74,14 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
             link.send(Msg::Fetched(p as f32 / 100.0));
         }
     };
-    let b = match web::fetch(&r.url, LARGEST as usize, part) {
-        Err(e) if web::missing(&e) => {
-            let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
-            gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
-        }
-        b => b.map_err(|e| e.message())?,
-    };
+    let b = web::fetch(&r.url, LARGEST as usize, part).map_err(|e| e.message())?;
     if b.len() as u64 != r.size || sha256(&b) != r.sum {
         return Err(tr("What arrived is not what was published").into());
     }
     Ok(b)
 }
 
-fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
+fn prepare(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
     let write = || {
         use std::io::Write;
@@ -110,6 +96,24 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         return Err(tr("The new version does not start on this computer").into());
     }
     make_room(&old, Duration::from_secs(30));
+    Ok(())
+}
+
+pub fn discard() {
+    let _ = std::fs::remove_file(new(&exe()));
+}
+
+pub fn install(r: &Release, trial: bool) -> Result<(), String> {
+    replace(&exe(), r, trial)
+}
+
+fn replace(exe: &Path, r: &Release, trial: bool) -> Result<(), String> {
+    let (new, old) = (new(exe), old(exe));
+    // The staged file might have been on disk for hours. Verify it again before the swap.
+    let unchanged = std::fs::metadata(&new).is_ok_and(|m| m.len() == r.size && m.len() <= LARGEST) && std::fs::read(&new).is_ok_and(|b| sha256(&b) == r.sum);
+    if !unchanged {
+        return Err(tr("What arrived is not what was published").into());
+    }
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
@@ -192,6 +196,26 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 mod tests {
     use super::*;
     #[test]
+    fn public_metadata_works_without_the_api() {
+        let json = serde_json::json!({
+            "tag_name":"v9.1.0", "draft":false, "prerelease":false,
+            "html_url":"https://github.com/Falmz/smooth/releases/tag/v9.1.0",
+            "assets":[{"name":"smooth.exe", "size":8, "digest":format!("sha256:{}", sha256(b"contents")),
+                       "url":"https://api.github.com/repos/Falmz/smooth/releases/assets/42",
+                       "browser_download_url":"https://github.com/Falmz/smooth/releases/download/v9.1.0/smooth.exe"}]
+        })
+        .to_string();
+        let mut requests = Vec::new();
+        let answer = latest(|url| {
+            requests.push(url.to_owned());
+            (requests.len() == 2).then(|| json.clone())
+        });
+        assert_eq!(requests, ["https://api.github.com/repos/Falmz/smooth/releases/latest", "https://github.com/Falmz/smooth/releases/latest/download/smooth-update.json"]);
+        assert!(matches!(answer, Answer::Newest(r) if r.version == release::Version(9,1,0)));
+        assert!(matches!(latest(|_| Some(json.replace("Falmz", "untrusted"))), Answer::Silence));
+        assert!(matches!(latest(|_| None), Answer::Silence));
+    }
+    #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");
         assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
@@ -222,9 +246,13 @@ mod tests {
         let exe = dir.join("smooth.exe");
         std::fs::write(&exe, "the old one").unwrap();
         let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
-        assert!(replace(&exe, b"not a program", &r, false).is_err());
+        assert!(prepare(&exe, b"not a program", &r).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::write(new(&exe), b"tamper").unwrap();
+        let r = Release { size: 6, sum: sha256(b"secure"), ..r };
+        assert!(replace(&exe, &r, true).is_err());
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

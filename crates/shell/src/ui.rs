@@ -136,7 +136,7 @@ pub struct Sprite {
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
-    Letter(String),
+    Letter(String, Option<Color>),
     Dot(Color),
     /// The mark of Start.
     Mark,
@@ -145,7 +145,7 @@ impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
-            (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
+            (Drawn::Letter(a, x), Drawn::Letter(b, y)) => a == b && x == y,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -402,7 +402,12 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
-        Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Letter(n, None) => letter(p, c, n, r),
+        Drawn::Letter(n, Some(ink)) => {
+            p.fill(r, r.h * 0.26, ink.alpha(0.16));
+            let l: String = n.chars().next().unwrap_or('?').to_uppercase().collect();
+            p.text(&l, r, Ui::style(r.h * 0.55, 600, *ink, Align::Center));
+        }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         // Four drops around a point.
         Drawn::Mark => {

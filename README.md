@@ -17,6 +17,14 @@ Click the island for all devices and **Refresh**. Move it by dragging, or switch
 Для русского интерфейса откройте **Settings → General → Language → Русский**. Язык Smooth и BatteryHub меняется сразу.
 На русскоязычной Windows достаточно оставить **Авто**.
 
+В **Настройки → Панель → Приложения → Стиль значков** выберите оформление панели. Вариант «Обои» учитывает фон каждого монитора. Цвета ярлыков Windows сохраняются.
+
+| Исходные | Smooth | Обои |
+|---|---|---|
+| ![Значки программ](docs/images/icons-original.png) | ![Значки в стиле Smooth](docs/images/icons-smooth.png) | ![Значки в тёплых тонах](docs/images/icons-wallpaper.png) |
+
+В **Настройки → О программе** можно управлять автоматической установкой обновлений. Если версия 0.6.0 пишет «GitHub не отвечает», [скачайте EXE](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe), выйдите из Smooth, замените файл и запустите его. [Подробная инструкция](docs/BatteryHub.ru.md).
+
 The embedded library polls local devices on a worker thread about once a minute while you are active.
 Polling pauses during inactivity and when Smooth steps aside for a game. Disabling the island stops future reads.
 Device support depends on the hardware and connection. See the [device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
@@ -28,7 +36,7 @@ BatteryHub is GPL-3.0-or-later. This fork uses [GPL-3.0](LICENSE). See [third-pa
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
+> **Early release.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -145,9 +153,12 @@ to keep the original installation. Set `SMOOTH_HOME` to a separate folder to iso
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** use releases from [Falmz/smooth](https://github.com/Falmz/smooth/releases). When there is a new version, the pill says so. A click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+**Taskbar icons** can keep their original colours, follow the light or dark Smooth theme, or follow each monitor's wallpaper.
+Choose a style and see a live preview under *Settings → Bar → Apps → Icon style*.
+
+**Updates** come from stable [Falmz/smooth releases](https://github.com/Falmz/smooth/releases). Smooth checks on startup and every six hours.
+By default, it verifies the download and restarts when the PC is idle. If the new version fails to start, Smooth restores the previous one.
+Under *Settings → About*, turn off automatic installation to keep notifications only, or turn off background checks entirely.
 
 ## What it costs
 

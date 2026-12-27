@@ -12,6 +12,7 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -59,12 +60,18 @@ pub enum Msg {
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
-    /// It is in place, or what went wrong.
-    Updated(Result<(), String>),
+    /// A verified file is ready. Automatic installs wait for an idle desktop.
+    Prepared(Result<(), String>, bool),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
-    /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// The main wallpaper preview, plus the requested per-screen colours and glass.
+    Wallpaper {
+        request: u64,
+        small: Pixels,
+        accent: Option<Color>,
+        icon_accents: HashMap<isize, Option<Color>>,
+        blurred: Vec<(isize, Pixels)>,
+    },
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -458,22 +465,40 @@ fn codex() -> Option<Plan> {
     })
 }
 
-/// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// The first overlay is the one used for Smooth's main accent and wallpaper preview.
+pub fn wallpaper(link: &Link, request: u64, screens: Vec<os::util::Monitor>, glass: bool, icons: bool) {
     let link = link.clone();
-    thread("wallpaper", move || {
-        let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
-        let accent = smooth_core::color::accent(&small.rgba());
-        let blurred = screens
-            .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
-                (id, p)
-            })
-            .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
-    });
+    thread("wallpaper", move || link.send(sample_wallpapers(request, &screens, glass, icons, os::wallpaper::current)));
+}
+
+fn sample_wallpapers(request: u64, screens: &[os::util::Monitor], glass: bool, icons: bool, current: impl Fn(i32, i32) -> os::wallpaper::Picture) -> Msg {
+    let centre = |m: &os::util::Monitor| (m.x + m.w / 2, m.y + m.h / 2);
+    let (x, y) = screens.first().map_or((0, 0), centre);
+    let primary = current(x, y);
+    let small = os::wallpaper::pixels(&primary, 320, 180);
+    let accent = smooth_core::color::accent(&small.rgba());
+    let mut icon_accents = HashMap::new();
+    let mut blurred = vec![];
+    for (i, m) in screens.iter().enumerate() {
+        if icons && i == 0 {
+            icon_accents.insert(m.id, accent);
+        }
+        if !glass && (!icons || i == 0) {
+            continue;
+        }
+        let (x, y) = centre(m);
+        let secondary = (i != 0).then(|| current(x, y));
+        let mut p = os::wallpaper::pixels(secondary.as_ref().unwrap_or(&primary), (m.w / 8).max(1) as u32, (m.h / 8).max(1) as u32);
+        // Use the glass pixels before blurring. A neutral wallpaper gets its own None entry.
+        if icons && i != 0 {
+            icon_accents.insert(m.id, smooth_core::color::accent(&p.rgba()));
+        }
+        if glass {
+            p.blur(9);
+            blurred.push((m.id, p));
+        }
+    }
+    Msg::Wallpaper { request, small, accent, icon_accents, blurred }
 }
 
 /// Let the user choose a picture for an app.
@@ -484,4 +509,39 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use os::util::Monitor;
+    use os::wallpaper::Picture::Colour;
+
+    #[test]
+    fn wallpaper_icon_colours_follow_their_own_screen_with_or_without_glass() {
+        let monitor = |id, x| Monitor { id, x, y: 0, w: 240, h: 160, scale: 1.0, name: String::new(), primary: id == 1 };
+        let screens = [monitor(1, 0), monitor(2, -240), monitor(3, 240)];
+        for glass in [false, true] {
+            let Msg::Wallpaper { accent, icon_accents, blurred, .. } = sample_wallpapers(1, &screens, glass, true, |x, _| match x {
+                -120 => Colour(0, 60, 220),
+                120 => Colour(230, 40, 20),
+                360 => Colour(90, 90, 90),
+                _ => panic!("wrong monitor"),
+            }) else {
+                unreachable!()
+            };
+            assert_eq!(icon_accents[&1], accent);
+            assert!(icon_accents[&1].is_some_and(|c| c.r > c.b));
+            assert!(icon_accents[&2].is_some_and(|c| c.b > c.r));
+            assert_eq!(icon_accents[&3], None);
+            assert_eq!(blurred.len(), if glass { 3 } else { 0 });
+        }
+        let Msg::Wallpaper { icon_accents, blurred, .. } = sample_wallpapers(2, &screens, false, false, |x, _| {
+            assert_eq!(x, 120);
+            Colour(80, 80, 80)
+        }) else {
+            unreachable!()
+        };
+        assert!(icon_accents.is_empty() && blurred.is_empty());
+    }
 }

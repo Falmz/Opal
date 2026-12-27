@@ -230,7 +230,9 @@ process means nothing. An app counts as gone when its entry is, and only then do
 ## Updating
 
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks 40 seconds after it starts and every six hours, and tells about each
-version once. It never installs anything by itself.
+version once. The fork checks the public Falmz/smooth API first, then the release's `smooth-update.json` if the API is unavailable.
+Both paths require the same repository, canonical tag, stable release flags, download URL, size and digest.
+Background checks and automatic installation are separately configurable under Settings → About.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smooth.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
@@ -240,15 +242,16 @@ A running program cannot be overwritten, but it can be renamed. So:
 
 1. The download goes next to the program as `smooth.new.exe`, and has to answer `--version` with `Smooth x.y.z`, the version it was announced as.
    A file for another processor, or one that a virus scanner took away, fails here, while nothing has changed yet.
-2. The program is renamed to `smooth.old.exe`, the new one to `smooth.exe`.
+2. Before an automatic restart, wait for at least 30 seconds without user input. An open panel, interaction, draft, timer, game or full-screen window defers the restart.
+   Save pending data and record the attempted version to prevent a restart loop after rollback. Verify the staged file again.
+   Rename the program to `smooth.old.exe` and the new one to `smooth.exe`.
 3. `smooth.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds. If it ends badly or has no
    windows by then, the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smooth.old.exe` once that is over.
 
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 
-GitHub answers “not found” for a repository that is not public. In that case Smooth asks `gh`, GitHub's own command line tool, if it is installed;
-it signs in by itself, and Smooth never sees a token.
+Update checks use public HTTPS endpoints and need no personal access token.
 
 ## Files
 
@@ -261,7 +264,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
-| `update.json` | which version ran last, and which one you have been told about |
+| `update-batteryhub.json` | last version run, notification, failed start and last automatic attempt |
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
@@ -281,5 +284,4 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Updates that install themselves: a shell should not restart in the middle of something.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

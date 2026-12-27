@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, Edge, Glass, Hide, IconStyle, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -74,6 +74,8 @@ pub enum Tick {
     Agents,
     /// Is there a new version?
     Update,
+    /// Recheck that an automatic restart will not interrupt the user.
+    Install,
     /// What an update has left behind can go.
     Clean,
     Save,
@@ -101,7 +103,7 @@ const CODE: Duration = Duration::from_secs(45);
 const LOOK: u64 = 6 * 60 * 60_000;
 
 /// What must be written to disk.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
@@ -159,6 +161,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    wallpaper_request: u64,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -272,6 +275,7 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            wallpaper_request: 0,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -667,11 +671,14 @@ impl App {
                 self.dirty |= topic::APPS | topic::PILL;
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                if self.st.cfg.general.updates {
+                    if !self.st.update.busy() && self.st.update.stage != Stage::Looking {
+                        crate::update::look(&self.link);
+                    }
                     self.after(Tick::Update, LOOK);
                 }
             }
+            Tick::Install => self.install_when_idle(),
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
@@ -716,15 +723,14 @@ impl App {
                 }
             }
             Ev::Settings(what) => {
-                // SPI_SETDESKWALLPAPER
-                if what == 0x14 {
-                    self.wallpaper();
-                }
                 let look = util::system_look();
                 if look != self.st.look {
                     self.st.look = look;
                     self.look();
                     self.restyle();
+                    self.wallpaper();
+                } else if what == 0x14 {
+                    // SPI_SETDESKWALLPAPER can arrive without a change to the Windows accent.
                     self.wallpaper();
                 }
                 self.after(Tick::Display, 400);
@@ -1053,30 +1059,39 @@ impl App {
             }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
-                if st.update.busy() {
+                if matches!(st.update.stage, Stage::Fetching(_)) {
                     st.update.stage = Stage::Fetching(v);
                     self.dirty |= topic::UPDATE;
                 }
             }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
+            Msg::Prepared(Ok(()), automatic) => {
+                st.update.stage = Stage::Pending;
                 self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
-            }
-            Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
+                if automatic {
+                    if self.automatic_updates() {
+                        self.after(Tick::Install, 10_000);
+                    } else {
+                        self.cancel_install();
+                    }
+                } else {
+                    self.install_update(false);
                 }
-                self.st.update.stage = Stage::Failed(e);
-                self.dirty |= topic::UPDATE;
             }
+            Msg::Prepared(Err(e), _) => self.update_failed(e),
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            Msg::Wallpaper { request, small, accent, icon_accents, blurred } => {
+                // A slower, older job must never undo a new wallpaper or monitor layout.
+                if request != self.wallpaper_request {
+                    return;
+                }
+                if st.cfg.bar.icon_style == IconStyle::Wallpaper && st.icon_accents != icon_accents {
+                    st.icon_accents = icon_accents;
+                    self.dirty |= topic::ICONS;
+                }
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
@@ -1142,10 +1157,13 @@ impl App {
         }
         self.dirty = topic::ALL;
     }
-    pub fn wallpaper(&self) {
-        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
-        let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+    pub fn wallpaper(&mut self) {
+        self.wallpaper_request = self.wallpaper_request.wrapping_add(1);
+        let glass = self.wallpaper_glass();
+        let icons = self.st.cfg.bar.icon_style == IconStyle::Wallpaper;
+        let count = if glass || icons { self.screens.len() } else { 1 };
+        let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
+        jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass, icons);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1908,25 +1926,121 @@ impl App {
         u.stage = Stage::Rest;
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
             Answer::Silence => {
                 if asked {
-                    u.stage = Stage::Failed(tr("GitHub does not answer").into());
+                    u.stage = Stage::Failed(tr("Could not check for updates. Try again later.").into());
                 }
                 self.later(Tick::Update, 30 * 60_000);
+                self.dirty |= topic::UPDATE;
+                return;
             }
         }
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
+        if self.automatic_updates() && self.memory.can_install(v) {
+            self.start_update(true);
+        }
         let looking = asked || matches!(self.panel(), Some(What::Update));
         if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            let hint = if self.st.update.busy() { tr("Smooth restarts to install updates when the PC is idle") } else { tr("Click to see what is new") };
+            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), hint);
         }
+    }
+
+    fn automatic_updates(&self) -> bool {
+        let cfg = &self.st.cfg.general;
+        cfg.updates && cfg.auto_install
+    }
+
+    pub fn start_update(&mut self, automatic: bool) {
+        if !automatic && self.st.update.stage == Stage::Pending {
+            self.install_update(false);
+        } else if !self.st.update.busy() {
+            if let Some(r) = self.st.update.newer().cloned() {
+                self.st.update.stage = Stage::Fetching(0.0);
+                self.dirty |= topic::UPDATE;
+                crate::update::fetch(&self.link, r, automatic);
+            }
+        }
+    }
+
+    fn cancel_install(&mut self) {
+        self.cancel(Tick::Install);
+        crate::update::discard();
+        self.st.update.stage = Stage::Rest;
+        self.dirty |= topic::UPDATE;
+    }
+
+    fn update_failed(&mut self, message: String) {
+        if self.panel() != Some(&What::Update) && !self.quiet() && !self.game {
+            self.say(tr("That did not work"), &message);
+        }
+        self.st.update.stage = Stage::Failed(message);
+        self.dirty |= topic::UPDATE;
+    }
+
+    fn install_when_idle(&mut self) {
+        if self.st.update.stage != Stage::Pending {
+            return;
+        }
+        if !self.automatic_updates() {
+            self.cancel_install();
+            return;
+        }
+        // A new copy can spend its first 20 seconds under the old one's supervision.
+        // A draft in the calendar or tasks can outlive the panel where it was typed.
+        let draft = [Field::Todo, Field::Agenda, Field::Timer, Field::Calendar, Field::Limits].iter().any(|&f| !self.st.draft(f).trim().is_empty());
+        if self.waiting(Tick::Clean)
+            || self.game
+            || !self.covered.is_empty()
+            || self.st.timer.is_some()
+            || self.panel().is_some()
+            || self.shown.menu.is_some()
+            || self.shown.picker.is_some()
+            || self.shown.cargo.is_some()
+            || self.taking.is_some()
+            || !matches!(self.grab, crate::input::Grab::None)
+            || draft
+            || util::idle_seconds() < 30
+        {
+            self.after(Tick::Install, 15_000);
+            return;
+        }
+        self.install_update(true);
+    }
+
+    fn install_update(&mut self, automatic: bool) {
+        self.cancel(Tick::Install);
+        let Some(r) = self.st.update.newer().cloned() else { return self.cancel_install() };
+        self.save();
+        if self.unsaved != Unsaved::default() {
+            return self.update_failed(tr("Could not save your changes. Update postponed.").into());
+        }
+        let mut memory = self.memory.clone();
+        if automatic {
+            if !memory.can_install(r.version) {
+                return self.cancel_install();
+            }
+            // Persist this before handover. Even a failed restart must not start a loop.
+            memory.attempted = r.version.to_string();
+            if store::save(&crate::update::memory_file(), &memory).is_err() {
+                return self.update_failed(tr("Could not save your changes. Update postponed.").into());
+            }
+        }
+        if let Err(e) = crate::update::install(&r, self.run.trial) {
+            if automatic {
+                let _ = store::save(&crate::update::memory_file(), &self.memory);
+            }
+            return self.update_failed(e);
+        }
+        self.st.update.stage = Stage::Ready;
+        self.keep_timer();
+        self.quit();
     }
     /// A timer goes on in the next copy.
     fn keep_timer(&self) {
@@ -1964,10 +2078,11 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if was.look.glass != now.look.glass {
-                self.wallpaper();
-            }
             self.after(Tick::Restyle, 25);
+        }
+        let icon_style_changed = was.bar.icon_style != now.bar.icon_style;
+        if icon_style_changed {
+            self.st.icon_accents.clear();
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
@@ -1976,6 +2091,8 @@ impl App {
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
             }
+        } else if was.look.glass != now.look.glass || icon_style_changed && now.bar.icon_style == IconStyle::Wallpaper {
+            self.wallpaper();
         }
         let g = |c: &Config| {
             let g = &c.general;
@@ -2003,8 +2120,14 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
+        if self.st.update.stage == Stage::Pending && !self.automatic_updates() {
+            self.cancel_install();
+        }
+        if now.general.updates && (!was.general.updates || now.general.auto_install && !was.general.auto_install) {
             self.look_for_update();
+            self.later(Tick::Update, LOOK);
+        } else if !now.general.updates {
+            self.cancel(Tick::Update);
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
@@ -2016,7 +2139,7 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if icon_style_changed || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

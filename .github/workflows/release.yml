@@ -30,3 +30,26 @@ jobs:
         run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
       # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
       - run: gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+      - name: Publish update metadata for clients without API access
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath 'target/release/smooth.exe'
+          $sha = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.tag_name -cne $env:TAG -or $release.draft -ne $false -or $release.prerelease -ne $false) {
+            throw 'Expected the published stable release for this tag'
+          }
+          $files = @($release.assets | Where-Object { $_.name -ceq 'smooth.exe' })
+          if ($files.Count -ne 1 -or $files[0].size -ne $exe.Length -or $files[0].digest -cne "sha256:$sha") {
+            throw 'GitHub asset size or SHA-256 does not match the build'
+          }
+          $metadata = [ordered]@{
+            tag_name = $release.tag_name
+            draft = $release.draft
+            prerelease = $release.prerelease
+            html_url = $release.html_url
+            body = $release.body
+            assets = @($files | Select-Object name, size, digest, browser_download_url, url)
+          }
+          $metadata | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath 'smooth-update.json' -Encoding utf8NoBOM
+          gh release upload "$env:TAG" smooth-update.json

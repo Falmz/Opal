@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island, Lang};
+use smooth_core::config::{Agents, Config, IconStyle, Island, Lang};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -48,6 +48,12 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        let style = match val("icons") {
+            Some("wallpaper") => IconStyle::Wallpaper,
+            Some("smooth") => IconStyle::Smooth,
+            _ => IconStyle::Original,
+        };
+        st.cfg.bar.icon_style = style;
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "ru" | "en") && !a.contains('=')).collect();
@@ -58,6 +64,7 @@ pub fn run(args: &[String]) -> Result<()> {
             icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
             let staged = || {
                 let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
+                st.cfg.bar.icon_style = style;
                 st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
                     let tint = smooth_core::color::accent(&p.rgba());
@@ -75,7 +82,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, name == "settings-icons")?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -101,6 +108,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "apps" | "settings-icons" => {
+            // Use built-in desktop icons where demo app IDs may not be installed.
+            for (index, path) in
+                [(3, r"C:\Windows\System32\Taskmgr.exe"), (4, r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), (5, r"C:\Windows\regedit.exe"), (6, r"C:\Windows\System32\charmap.exe")]
+            {
+                st.cfg.bar.icons.insert(st.apps[index].id.clone(), path.into());
+            }
+            if name == "apps" {
+                What::Island(Island::Apps)
+            } else {
+                What::Settings(Page::Bar)
+            }
+        }
         "batteryhub-live" | "batteryhub-live-bar" => {
             st.battery_hub = crate::battery::preview();
             if name.ends_with("-bar") {
@@ -436,6 +456,10 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+    view_at(p, st, ctx, w, r, false)
+}
+
+fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, bottom: bool) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -464,7 +488,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let offset = if bottom { (h - r.h).max(0.0) } else { 0.0 };
+            p.inner(rect(r.x, r.y - offset, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -480,7 +505,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, bottom: bool) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -509,7 +534,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+                view_at(p, st, ctx, x, r, bottom);
             }
         }
     })?;
@@ -539,13 +564,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
     }
     if let Some(mut p) = picture {
+        let icon_accent = smooth_core::color::accent(&p.rgba());
+        st.icon_accents.insert(1, icon_accent);
         match accent {
             Some(a) => {
                 st.accent = a;
                 st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
             }
             None => {
-                st.accent = smooth_core::color::accent(&p.rgba()).unwrap_or(st.accent);
+                st.accent = icon_accent.unwrap_or(st.accent);
                 p.blur(9);
             }
         }

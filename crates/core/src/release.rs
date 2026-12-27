@@ -50,17 +50,22 @@ pub struct Release {
     pub page: String,
 }
 
-/// The answer of `/repos/…/releases/latest`. A release that lacks anything needed to check the file is none.
+/// The answer of `/repos/…/releases/latest` or the matching `smooth-update.json` release asset.
 pub fn read(json: &str) -> Option<Release> {
     let v: Value = serde_json::from_str(json).ok()?;
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    if ["draft", "prerelease"].iter().any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)) {
+    if v.get("draft")?.as_bool()? || v.get("prerelease")?.as_bool()? {
+        return None;
+    }
+    let tag = v.get("tag_name")?.as_str()?;
+    let version = Version::parse(tag)?;
+    if tag != format!("v{version}") {
         return None;
     }
     let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
-        version: Version::parse(&text(&v, "tag_name"))?,
+        version,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
         api: text(file, "url"),
@@ -68,9 +73,11 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let id = r.api.strip_prefix(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))?;
+    let ours = !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{FILE}")
+        && r.page == format!("https://github.com/{REPO}/releases/tag/{tag}");
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -114,7 +121,7 @@ fn plain(s: &str) -> String {
     out.replace("**", "").replace('`', "").trim().chars().take(400).collect()
 }
 
-/// Kept in `update.json`.
+/// Kept in `update-batteryhub.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Memory {
@@ -124,6 +131,9 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// Highest version tried automatically or rolled back, even after the notification is dismissed.
+    #[serde(default)]
+    pub attempted: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -135,9 +145,18 @@ impl Memory {
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => {
+                if Version::parse(&f) > Version::parse(&self.attempted) {
+                    self.attempted.clone_from(&f);
+                }
+                Some(News::Failed(f))
+            }
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
+    }
+    /// Only for unattended installs. A user can still explicitly retry a newer release.
+    pub fn can_install(&self, v: Version) -> bool {
+        v > Version::own() && Version::parse(&self.attempted).is_none_or(|last| v > last)
     }
     /// Whether this version is still news. It is only once.
     pub fn tell(&mut self, v: Version) -> bool {
@@ -187,7 +206,10 @@ mod tests {
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]
     fn not_a_release() {
+        assert_eq!(answer(|v| v["draft"] = true.into()), None);
+        assert_eq!(answer(|v| v["draft"] = Value::Null), None);
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
+        assert_eq!(answer(|v| v["prerelease"] = "false".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["name"] = "smooth-arm64.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
@@ -196,6 +218,39 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/Falmz/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
+    }
+    #[test]
+    fn asset_and_page_must_match_the_canonical_tag() {
+        for tag in ["v0.3.1", "0.3.0", "v00.3.0", "vv0.3.0", "v0.3.0 "] {
+            assert_eq!(answer(|v| v["tag_name"] = tag.into()), None);
+        }
+        assert_eq!(answer(|v| v["html_url"] = "https://github.com/Falmz/smooth/releases/tag/v0.3.1".into()), None);
+        for file in ["v0.3.1/smooth.exe", "v0.3.0/other.exe", "v0.3.0/smooth.exe?redirect", "v0.3.0/../smooth.exe"] {
+            assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = format!("https://github.com/Falmz/smooth/releases/download/{file}").into()), None);
+        }
+        for id in ["", "123/456", "123?", "abc", "+123", "123#"] {
+            assert_eq!(answer(|v| v["assets"][0]["url"] = format!("https://api.github.com/repos/Falmz/smooth/releases/assets/{id}").into()), None);
+        }
+    }
+    #[test]
+    fn rollback_blocks_automatic_retry_across_restarts() {
+        let own = Version::own();
+        let next = Version(own.0, own.1, own.2 + 1);
+        let later = Version(own.0, own.1, own.2 + 2);
+        let mut m: Memory = serde_json::from_str(r#"{"ran":"0.5.0","told":"0.6.0","failed":""}"#).unwrap();
+        assert!(!m.can_install(own));
+        assert!(m.can_install(next));
+        m.failed = next.to_string();
+        assert_eq!(m.begin(own), Some(News::Failed(next.to_string())));
+        let mut m: Memory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(m.begin(own), None);
+        assert!(!m.can_install(next));
+        assert!(m.can_install(later));
+        // A manual retry of an older version must not re-enable a higher failed release.
+        m.attempted = later.to_string();
+        m.failed = next.to_string();
+        assert_eq!(m.begin(own), Some(News::Failed(next.to_string())));
+        assert!(!m.can_install(next) && !m.can_install(later));
     }
     #[test]
     fn told_once() {

@@ -16,6 +16,7 @@ macro_rules! choice {
 }
 
 choice!(Edge { Bottom, Top });
+choice!(IconStyle { Original, Smooth, Wallpaper });
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
@@ -172,6 +173,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Install new versions while idle. Only effective when update checks are enabled.
+    pub auto_install: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +208,8 @@ pub struct Bar {
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// How app icons are drawn on the bar. Custom icon files are kept in `icons`.
+    pub icon_style: IconStyle,
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
@@ -325,6 +330,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            auto_install: true,
         }
     }
 }
@@ -355,6 +361,7 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
+            icon_style: IconStyle::Original,
             magnify: true,
             middle_click_closes: false,
             labels: true,
@@ -524,6 +531,38 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn update_preferences_preserve_the_master_switch_and_round_trip() {
+        let fresh = Config::default().general;
+        assert!(fresh.updates && fresh.auto_install);
+        for updates in [false, true] {
+            let old = format!("[general]\nupdates = {updates}\n");
+            let legacy = Config::parse(&old).general;
+            assert_eq!(legacy.updates, updates);
+            assert!(legacy.auto_install);
+            for auto_install in [false, true] {
+                let c = Config::parse(&format!("{old}auto_install = {auto_install}"));
+                assert_eq!((c.general.updates, c.general.auto_install), (updates, auto_install));
+                assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+            }
+        }
+    }
+
+    #[test]
+    fn bar_icon_styles_preserve_existing_profiles_and_custom_icons() {
+        let old = "[bar]\nicon_size = 24.0\nicons = { app = 'custom.png' }\n";
+        let legacy = Config::parse(old);
+        assert_eq!(legacy.bar.icon_style, IconStyle::Original);
+        assert_eq!(legacy.bar.icons["app"], "custom.png");
+        assert_eq!(Config::parse(&format!("{old}icon_style = 'unknown'")), legacy);
+        for (name, style) in [("original", IconStyle::Original), ("smooth", IconStyle::Smooth), ("wallpaper", IconStyle::Wallpaper)] {
+            let c = Config::parse(&format!("{old}icon_style = '{name}'"));
+            assert_eq!(c.bar.icon_style, style);
+            assert_eq!(c.bar.icons, legacy.bar.icons);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
     }
 
     #[test]

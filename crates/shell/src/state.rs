@@ -218,6 +218,7 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     Update,
+    PostponeUpdate,
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -287,6 +288,8 @@ pub enum Stage {
     Rest,
     Looking,
     Fetching(f32),
+    /// Downloaded and checked. The current program is still intact.
+    Pending,
     /// In place; this copy is about to end.
     Ready,
     Failed(String),
@@ -297,7 +300,7 @@ impl Update {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
+        matches!(self.stage, Stage::Fetching(_) | Stage::Pending | Stage::Ready)
     }
 }
 
@@ -356,6 +359,9 @@ pub struct State {
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
+    /// Only the taskbar uses these variants. A grey desktop has an explicit None.
+    pub icon_accents: HashMap<isize, Option<Color>>,
+    pub bar_icons: crate::bar_icons::Cache,
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
@@ -449,6 +455,8 @@ impl State {
             taskbar_pins: vec![],
             shortcuts: vec![],
             icons: Default::default(),
+            icon_accents: Default::default(),
+            bar_icons: Default::default(),
             wanted: Default::default(),
             track: None,
             players: vec![],

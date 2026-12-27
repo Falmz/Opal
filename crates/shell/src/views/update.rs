@@ -60,6 +60,7 @@ pub fn draw(ui: &mut Ui) {
     let shown = u.release.as_ref().map_or(own, |r| r.version);
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
+        (Stage::Pending, _) => tr("Update downloaded. Waiting for the PC to be idle.").into(),
         (_, true) => tr("You have {}").replace("{}", &own.to_string()),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
         _ => tr("This is the newest version").into(),
@@ -78,7 +79,7 @@ pub fn draw(ui: &mut Ui) {
         if h > 0.0 {
             ui.out.body = Some((a, h));
         }
-        if !u.busy() {
+        if !u.busy() || u.stage == Stage::Pending {
             let label = tr("All changes");
             let w = ui.p.measure(label, 13.0, 600) + 26.0;
             // The words, not the invisible button, line up with what is above.
@@ -112,7 +113,7 @@ pub fn draw(ui: &mut Ui) {
     };
     if newer {
         last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Update now") }, Kind::Primary, Act::Update);
-        last(tr("Later"), Kind::Quiet, Act::Close);
+        last(tr("Later"), Kind::Quiet, Act::PostponeUpdate);
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);
     }
