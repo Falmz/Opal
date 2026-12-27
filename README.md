@@ -1,253 +1,251 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
+<p align="center"><strong>Русский</strong> · <a href="README.en.md" lang="en">English</a></p>
+
+<p align="center"><img src="docs/images/banner.webp" width="100%" alt="Панель Smooth на трёх фонах. В центре видны плеер, уведомление и громкость"></p>
+
 <h1 align="center">Smooth + BatteryHub</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 
-This fork of [Smooth](https://github.com/fursonek/smooth) embeds the device readers from
-[BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41).
-One executable shows wireless battery levels alongside your other islands.
+<p align="center">Плавающая панель задач для Windows 11 с индикаторами заряда беспроводных устройств.</p>
 
-[Download for Windows 11 x64](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe) · [Релизы и архив с инструкцией](https://github.com/Falmz/smooth/releases/latest)
+<p align="center">
+  <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/smooth.exe">Скачать smooth.exe для Windows 11 x64</a></strong> ·
+  <a href="https://github.com/Falmz/smooth/releases/latest">Релиз и ZIP-архив</a> ·
+  <a href="CHANGELOG.md">Что нового</a>
+</p>
 
-<p align="center"><img src="docs/images/batteryhub.png" width="420" alt="BatteryHub panel with example readings for a mouse, controller, earbuds and keyboard"></p>
+В этом форке [Smooth](https://github.com/fursonek/smooth) показания [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) видны рядом с открытыми приложениями. Всё работает из одного EXE. Цвета панели, меню и значков можно подобрать под обои или настроить вручную.
 
-The bar shows up to two live readings, or one on a narrow screen. It gives priority to devices running low.
-Click the island for all devices and **Refresh**. Move it by dragging, or switch it off in
-**Settings → Bar → Islands → BatteryHub**. [Build and run](#getting-it) · [Инструкция на русском](docs/BatteryHub.ru.md)
+[Первый запуск](#getting-it) · [BatteryHub](#batteryhub) · [Цвета и значки](#colours-and-icons) · [Обновления](#updates) · [Сочетания клавиш](#shortcuts) · [Сборка](#build)
 
-Для русского интерфейса откройте **Settings → General → Language → Русский**. Язык Smooth и BatteryHub меняется сразу.
-На русскоязычной Windows достаточно оставить **Авто**.
+<a name="getting-it"></a>
 
-В **Настройки → Цвета** можно подобрать палитру всего интерфейса по Wallpaper Engine или задать отдельно 18 цветов с помощью ползунков RGBA и HEX. В начале раздела **Панель** независимо регулируется прозрачность фона и значков.
+## Первый запуск
 
-<p align="center"><img src="docs/images/colors-ru.png" width="720" alt="Ручная настройка цветов Smooth, включая фон стекла, текст, кнопки и акцент"></p>
+1. [Скачайте smooth.exe](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe) в папку, где у вас есть права на запись. Если Smooth уже запущен, нажмите правой кнопкой на его панель и выберите **Выйти**. Повторный запуск с тем же профилем открывает настройки работающей копии.
+2. Чтобы попробовать Smooth рядом с обычной панелью задач, откройте PowerShell в папке с файлом и выполните `.\smooth.exe --try`. В этом режиме стандартные сочетания клавиш остаются у Windows.
+3. Чтобы заменить панель задач, выйдите из пробного режима и запустите `smooth.exe` двойным щелчком. Права администратора не нужны.
 
-В **Настройки → Панель → Приложения → Стиль значков** выберите оформление панели. Вариант «Обои» учитывает фон каждого монитора. Цвета ярлыков Windows сохраняются.
+**Язык интерфейса.** Нажмите правой кнопкой на панель и откройте **Настройки → Основные → Язык**. Если интерфейс на английском, выберите **Settings → General → Language → Русский**. Доступны русский, английский и польский. При выборе **Авто** Smooth учитывает настройки Windows. Язык меняется сразу, в том числе в BatteryHub.
 
-Для живых обоев выберите **Обои → Учитывать Wallpaper Engine**. Smooth берёт оттенок из локального превью текущего проекта и меняет его при смене обоев. Если превью недоступно, используется фон Windows.
+> Сборка не подписана цифровой подписью. При первом запуске Windows может показать предупреждение. В [инструкции для Windows](docs/BatteryHub.ru.md) описаны запуск, обновление и настройка панели.
+
+![Тёмная тема Smooth с быстрыми настройками, главной панелью и меню «Пуск»](docs/images/dark.jpg)
+
+## BatteryHub
+
+<p align="center"><img src="docs/images/batteryhub-ru.png" width="430" alt="Пример показаний BatteryHub для мыши, геймпада, наушников и клавиатуры"></p>
+
+На панели помещаются два показания, а на узком экране — одно. Устройства с низким зарядом получают приоритет. Нажмите на виджет, чтобы открыть весь список. Если устройство только что подключилось, разбудите его и нажмите **Обновить**.
+
+- В разделе **Настройки → Панель → Виджеты → BatteryHub** можно включить или скрыть виджет. Чтобы переместить его, перетащите мышью.
+- Во время работы Smooth проверяет заряд в фоне примерно раз в минуту. Во время простоя, в игровом режиме и при скрытой оболочке автоматический опрос приостанавливается. Отключение виджета прекращает дальнейшие запросы.
+- Поддержка зависит от модели и способа подключения. Проверьте [список устройств](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
+
+В EXE встроен модуль чтения заряда. Устанавливать BatteryHub отдельно не нужно. Отдельная панель BatteryHub, история, дополнения и управление оборудованием в этот форк не входят.
+
+Чтобы проверить свои устройства без запуска второй панели, сохраните снимок виджета из PowerShell.
+
+```powershell
+.\smooth.exe --render batteryhub-live batteries.png
+```
+
+<a name="colours-and-icons"></a>
+
+## Цвета и значки
+
+**Цвета всего интерфейса.** Включите **Настройки → Цвета → Цвета Wallpaper Engine**. Панель, меню и виджеты, включая BatteryHub, получат общую палитру по превью обоев на основном экране.
+
+**Своя палитра.** В разделе **Цвета** выберите один из 18 элементов. Настройте цвет и непрозрачность ползунками или введите HEX и нажмите <kbd>Enter</kbd>. Например, `#FFA860` задаёт оранжевый цвет, а `#FFA86080` делает его полупрозрачным. Точкой отмечены изменённые цвета. Они сохраняются при смене обоев. **Сбросить цвет** возвращает автоматический подбор для одного элемента, **Сбросить всё** — для всей палитры.
+
+<p align="center"><img src="docs/images/colors-ru.png" width="760" alt="Раздел «Цвета» с палитрой из 18 элементов, полем HEX и ползунками RGBA"></p>
+
+**Значки приложений.** Откройте **Настройки → Панель → Приложения → Стиль значков**. Предпросмотр сразу покажет результат.
 
 | Исходные | Smooth | Обои | Акцент |
-|---|---|---|---|
-| ![Значки программ](docs/images/icons-original.png) | ![Значки в стиле Smooth](docs/images/icons-smooth.png) | ![Значки в тёплых тонах](docs/images/icons-wallpaper.png) | ![Значки в цвет акцента](docs/images/icons-accent.png) |
+|:---:|:---:|:---:|:---:|
+| ![Цвета приложений](docs/images/icons-original.png) | ![Светлые однотонные значки](docs/images/icons-smooth.png) | ![Тёплый оттенок обоев](docs/images/icons-wallpaper.png) | ![Бирюзовый акцент](docs/images/icons-accent.png) |
+| Цвета приложений по умолчанию | В тон светлой или тёмной теме | Свой оттенок на каждом мониторе | Цвет из раздела «Цвета» |
 
-В **Настройки → О программе** можно управлять автоматической установкой обновлений. Если версия 0.6.0 пишет «GitHub не отвечает», [скачайте EXE](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe), выйдите из Smooth, замените файл и запустите его. [Подробная инструкция](docs/BatteryHub.ru.md).
+Для живых обоев выберите **Обои** и включите **Учитывать Wallpaper Engine**. Этот переключатель работает независимо от общей палитры. Smooth берёт локальное превью проекта, поэтому оттенок меняется при смене обоев и остаётся стабильным во время анимации. Если превью недоступно, используется фон Windows. Ярлыки Windows сохраняют исходный вид.
 
-The embedded library polls local devices on a worker thread about once a minute while you are active.
-Polling pauses during inactivity and when Smooth steps aside for a game. Disabling the island stops future reads.
-Device support depends on the hardware and connection. See the [device list](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
-The separate BatteryHub taskbar, add-ons, history and hardware controls are outside this integration.
-BatteryHub is GPL-3.0-or-later. This fork uses [GPL-3.0](LICENSE). See [third-party notices](BATTERYHUB-NOTICES.md).
+**Прозрачность.** Вверху раздела **Настройки → Панель** находятся два ползунка. Чтобы оставить только значки и индикаторы, задайте **Прозрачность панели** 100%, а **Прозрачность значков** 0%. Второй ползунок действует на значки приложений и закреплённые значки трея. Открытые меню остаются видимыми.
 
-![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
+<a name="updates"></a>
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
-written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
+## Обновления
 
-> **Early release.** It runs, and it is careful with your taskbar, but it is young, so expect
-> rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
+В разделе **Настройки → О программе** нажмите **Проверить обновления** или **Проверить снова**. Если доступна новая версия, выберите **Что нового → Обновить**.
 
-## What it does
+По умолчанию Smooth проверяет [стабильные выпуски Falmz/smooth](https://github.com/Falmz/smooth/releases) вскоре после запуска и каждые шесть часов. Перед заменой файла Smooth сверяет размер, SHA-256 и версию. Программа перезапускается во время простоя. Если новая версия не запускается, Smooth возвращает предыдущую.
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
-activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
-previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
-while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
-sides.
+- Чтобы получать уведомления и устанавливать обновления вручную, отключите **Устанавливать автоматически**.
+- Чтобы отключить фоновую проверку, выключите **Проверять обновления**.
 
-Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
-to hide these controls.
+**Если обновиться не удалось**, в том числе при сообщении «GitHub не отвечает» в версии 0.6.0, [скачайте свежий EXE](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe). Нажмите правой кнопкой на панель Smooth, выберите **Выйти**, замените старый EXE новым под тем же именем и запустите его.
 
-**It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
-light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
-three speeds.
+<a name="what-it-does"></a>
 
-**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+## Возможности Smooth
 
-- player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
-- to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+Smooth заменяет панель задач, меню «Пуск», переключатель окон и быстрые настройки Windows 11. Интерфейс написан на Rust и использует системный композитор Windows. Для работы не нужны браузерный движок, отдельная служба или учётная запись.
 
-**What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
-Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
+**Панель задач.** Перетаскивайте приложения и виджеты, чтобы менять их порядок. Добавьте погоду, нагрузку на процессор и память, диски, сеть, активность GitHub, экранное время или обои. Значки увеличиваются при наведении. Приложения, требующие внимания, подсвечиваются янтарным цветом. Панель можно разместить сверху или снизу и скрывать автоматически. Чтобы вернуть её, подведите указатель к краю экрана.
 
-**A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
-closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
+В разделе **Настройки → Панель** можно изменить поведение панели.
 
-![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)
+- Отключите **На каждом экране**, чтобы оставить панель только на основном мониторе. Если панелей несколько, в разделе **Открытые приложения** выберите общий список или только окна текущего экрана.
+- Включите **Всплывающие окна**, чтобы меню открывались над панелью или под ней, не сдвигая значки.
+- Откройте **Значки в трее** или выберите **Закрепить значки** в быстрых настройках. Закреплённые значки появляются одной группой, пока приложения работают. Группу можно перетаскивать. Если все значки не помещаются, нажмите на число оставшихся.
 
-**Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
-of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
-its file is, or uninstalls it.
+**Капсула в центре** показывает плеер, таймер, ближайшее событие, уведомления, громкость и индикаторы камеры или микрофона. Из уведомления можно скопировать код входа. Нажмите на капсулу, чтобы открыть главную панель с плеером, режимом фокусировки, списком дел, календарём и недавними файлами. Попробуйте добавить событие фразой `Завтра в 15:30 врач`.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
+Наведите указатель на значок плеера, чтобы управлять музыкой из миниатюры окна. Кнопки появляются, когда Smooth может связать приложение с одним медиасеансом Windows. Их можно отключить в **Настройки → Главная панель → Музыка**.
 
-**AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
-quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
-this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
-(every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
+**Буфер обмена и снимки экрана.** Ищите скопированный текст, ссылки, цвета, файлы и изображения. Часто используемые элементы можно закрепить. После снимка экрана миниатюра на несколько секунд появляется в капсуле. Перетащите её в чат или папку либо откройте для разметки. При включённой истории снимок можно найти позже.
 
-**Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
+![История буфера обмена и снимок экрана в капсуле](docs/images/clipboard.jpg)
 
-**Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+**Пуск и поиск.** Нажмите <kbd>Win</kbd>, чтобы найти программу, игру Steam, настройку или файл. Попробуйте `таймер 10`, `yt lo-fi`, `gh rust` или арифметическое выражение. Через контекстное меню можно закрепить приложение, открыть его папку, запустить от имени администратора или удалить.
 
-![Light theme: weather, home panel and Start](docs/images/light.jpg)
+**Быстрые настройки** дают доступ к Wi-Fi, Bluetooth, устройствам вывода, громкости отдельных приложений, яркости мониторов, режиму питания, пипетке и значкам трея.
 
-Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Russian, keyboard control everywhere, names
-and values for screen readers, and no movement when Windows is told to show no animations.
+**Лимиты ИИ.** Кольца на панели показывают, сколько осталось до исчерпания лимитов [T3 Code](https://github.com/pingdotgg/t3code), Claude Code, Codex и [ваших источников](#limits-from-anywhere). Нажмите на виджет, чтобы посмотреть время сброса и прогноз расхода. Включите **Настройки → Уведомления → Агенты**, чтобы узнавать, когда агент T3 Code завершил работу, задал вопрос или запросил разрешение. Нажатие открывает нужное обсуждение.
 
-| Keys | |
+![Светлая тема с погодой, главной панелью и меню «Пуск»](docs/images/light.jpg)
+
+Smooth поддерживает управление с клавиатуры и программы экранного доступа. Для анимаций доступны три скорости и спокойный стиль. Если анимации отключены в Windows, Smooth тоже их отключает.
+
+<a name="shortcuts"></a>
+
+## Сочетания клавиш
+
+| Клавиши или действие | Результат |
 |---|---|
-| <kbd>Win</kbd> | Start and search |
-| <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
-| <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
-| <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
-| <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
-| drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
-| right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
+| <kbd>Win</kbd> | Открыть «Пуск» и поиск |
+| <kbd>Win</kbd> + <kbd>1</kbd>…<kbd>9</kbd> | Перейти к приложению на панели. Добавьте <kbd>Shift</kbd>, чтобы открыть новое окно |
+| <kbd>Win</kbd> + <kbd>A</kbd> | Открыть быстрые настройки |
+| <kbd>Win</kbd> + <kbd>B</kbd> | Перейти к значкам трея. Стрелки выбирают значок, <kbd>Shift</kbd> + <kbd>F10</kbd> или клавиша меню открывает его меню |
+| <kbd>Win</kbd> + <kbd>V</kbd> | Открыть историю буфера обмена. Начните печатать для поиска, выберите элемент стрелками и нажмите <kbd>Enter</kbd> для вставки |
+| В истории буфера обмена | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> копирует без вставки, <kbd>Ctrl</kbd> + <kbd>P</kbd> закрепляет элемент, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> меняет фильтр |
+| <kbd>Alt</kbd> + <kbd>Tab</kbd> | Переключиться между окнами. Введите текст для фильтрации, цифру для перехода или нажмите <kbd>Delete</kbd> для закрытия |
+| Средняя кнопка мыши на значке | Открыть новое окно. Чтобы закрывать все окна приложения, включите **Настройки → Панель → Приложения → Закрывать приложения средней кнопкой мыши** |
+| Перетаскивание миниатюры | Переместить окно, в том числе на другой монитор. <kbd>Esc</kbd> отменяет перемещение |
+| Правая кнопка мыши | Открыть меню. Удерживайте <kbd>Shift</kbd> при щелчке правой кнопкой на значке трея, чтобы закрепить его, открепить или завершить программу |
 
-Each of these can be handed back to Windows in the settings.
+В разделе **Настройки → Сочетания клавиш** можно вернуть привычное поведение горячих клавиш Windows.
 
-Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
-If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
+<a name="your-taskbar-always-comes-back"></a>
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen.
+## Установка и возврат панели Windows
 
-To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
-Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
+Команды ниже выполняются в PowerShell из папки со `smooth.exe`. Используйте ту, которая нужна.
 
-## Your taskbar always comes back
-
-Replacing a part of the system is only acceptable if it can never leave you without one.
-
-- What the taskbar was like is written down **before** it is hidden.
-- A second, tiny process waits for the first. When Smooth quits, crashes or is killed, even together with its process tree, that one
-  puts the taskbar back. After a crash it also starts Smooth again, unless it had been running for less than a minute.
-- No system file is touched, nothing is injected into other programs, no administrator rights are needed.
-- If all else fails: `smooth --restore`.
-
-## Getting it
-
-On Windows 11 x64, install [Rust](https://rustup.rs) 1.99 or newer and the Visual Studio C++ build tools
-with a Windows SDK. Run `cargo build --release --locked -p smooth-shell` in this repository.
-The executable is `target\release\smooth.exe`. It includes the device readers. No separate BatteryHub installation is needed.
-
-If another Smooth is already running, right-click its bar and choose **Quit** before starting the fork.
-Both versions share the single-instance guard. To check your own devices while the original keeps running,
-use the first command to save a local PNG without starting a second shell.
-
-```
-smooth.exe --render batteryhub-live batteries.png
-smooth.exe --try        beside the Windows taskbar, no keys taken
-smooth.exe              the real thing
-smooth.exe --install    copies it to your programs, with a shortcut
-```
-
-The file is not signed, so Windows may warn about it the first time.
-
-`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`. The fork reads the original `config.toml` until it saves its own `config-batteryhub.toml`.
-The two versions share lists, clipboard data, login settings and the install location. Run the portable executable
-to keep the original installation. Set `SMOOTH_HOME` to a separate folder to isolate the data files.
-
-Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
-
-**Colours** can follow the primary Wallpaper Engine preview across the entire interface. Under *Settings → Colours*, override any of 18 palette entries with RGBA sliders or a hex value. Manual choices persist as wallpapers change. *Settings → Bar* has separate controls for panel and icon transparency.
-
-**Taskbar icons** can keep their original colours, follow the light or dark Smooth theme, use your accent or follow each monitor's wallpaper.
-Choose a style and see a live preview under *Settings → Bar → Apps → Icon style*.
-In Wallpaper mode, *Use Wallpaper Engine* follows the active project's local preview on each display, falling back to the Windows wallpaper.
-The tint stays stable throughout a video or animation. Smooth does not capture your screen.
-
-**Updates** come from stable [Falmz/smooth releases](https://github.com/Falmz/smooth/releases). Smooth checks on startup and every six hours.
-By default, it verifies the download and restarts when the PC is idle. If the new version fails to start, Smooth restores the previous one.
-Under *Settings → About*, turn off automatic installation to keep notifications only, or turn off background checks entirely.
-
-## What it costs
-
-The following figures were measured by the original Smooth project before adding BatteryHub.
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026.
-
-| | |
+| Команда | Действие |
 |---|---|
-| Program file | 3.6 MB, nothing beside it |
-| From starting it to seeing the bar | 120–150 ms |
-| Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
-| Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
-| The guard process | under 1 MB |
+| `.\smooth.exe --try` | Запустить рядом с панелью Windows |
+| `.\smooth.exe` | Запустить Smooth или открыть настройки работающей копии |
+| `.\smooth.exe --install` | Установить в `%LOCALAPPDATA%\Programs\Smooth`, создать ярлык и запустить установленную копию |
+| `.\smooth.exe --version` | Показать версию |
+| `.\smooth.exe --quit` | Закрыть Smooth |
+| `.\smooth.exe --restore` | Вернуть панель задач Windows |
+| `.\smooth.exe --uninstall` | Удалить установленную копию. Программа отдельно спросит об удалении данных |
 
-The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+Перед скрытием панели задач Smooth сохраняет её состояние. Отдельный процесс следит за основной программой и возвращает панель Windows при выходе или сбое. После сбоя он также пытается перезапустить Smooth, если программа успела проработать хотя бы минуту. Если панель осталась скрытой, выполните `.\smooth.exe --restore`.
 
-## Privacy
+**Если вы переходите с оригинального Smooth**, учтите, что обе версии используют одну папку установки и общие настройки автозапуска. Чтобы сохранить исходную установку, запускайте форк без `--install`. В папке `%LOCALAPPDATA%\Smooth` хранятся настройки, списки дел и история буфера обмена. Пока нет файла `config-batteryhub.toml`, форк читает настройки из `config.toml`. Изменения он сохраняет в `config-batteryhub.toml`. Для отдельной папки данных задайте переменную окружения `SMOOTH_HOME` перед запуском.
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+<a name="privacy"></a>
 
-| | |
+## Конфиденциальность
+
+Smooth не собирает телеметрию. Проверка обновлений включена по умолчанию. Остальные сетевые функции зависят от выбранных настроек и действий.
+
+| Функция | Какие данные используются |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/Falmz/smooth/releases) |
-| Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
-| GitHub activity | your public contributions page, once you enter a user name |
-| Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
+| Обновления | GitHub получает запросы о выпусках и загрузках, видит IP-адрес и название приложения |
+| Погода | [Open-Meteo](https://open-meteo.com) получает запрос поиска города и координаты выбранного места |
+| Активность GitHub | Smooth запрашивает общедоступную страницу вклада указанного пользователя |
+| Календари | Smooth загружает файлы по добавленным адресам `.ics` |
+| Лимиты ИИ | Smooth читает локальные данные или обращается по указанному вами адресу `https://` |
+| Поиск в интернете | Запрос открывается в браузере |
 
-Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
-people in notifications come from the list of notifications Windows keeps.
+Коды входа распознаются локально в уведомлениях Windows. История буфера обмена, включая изображения, хранится на этом компьютере. Её можно отключить. Smooth пропускает записи, которые менеджеры паролей пометили как приватные. Лимиты T3 Code и Codex берутся из локальных файлов, а данные Claude Code — из строки состояния, которую можно подключить в настройках.
 
-## Limits from anywhere
+<a name="limits-from-anywhere"></a>
 
-*Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
-can put a limit on the bar:
+## Свои источники лимитов
+
+В поле **Настройки → Лимиты ИИ → Другой источник** укажите путь к JSON-файлу или адрес HTTPS. Например, так можно показать расход 40 из 200 единиц за 30 дней.
 
 ```json
 {
   "name": "Budget",
-  "windows": [{ "label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }]
+  "windows": [
+    { "label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }
+  ]
 }
 ```
 
-`used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both
-may be left out. For several accounts, give a list of these, or `{"accounts": [...]}`. The file is read again every few minutes.
+Без `of` значение `used` задаётся в процентах. Необязательные поля `resets_at` и `minutes` задают момент сброса (дата или время Unix в секундах) и продолжительность периода в минутах. Для нескольких аккаунтов используйте массив объектов или `{"accounts": [...]}`. Smooth перечитывает источник каждые несколько минут.
 
-## Known limits
+<a name="build"></a>
 
-- Virtual desktops and Win+Tab stay with Windows.
-- Night light and casting have no public interface, so those tiles open the page Windows has for them.
-- While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
-  Alt+Tab behave as usual there.
-- Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network.
-- Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
+## Сборка
 
-## The code
+Нужны Windows 11 x64, [Rust](https://rustup.rs) 1.99 или новее, Visual Studio C++ Build Tools и Windows SDK. В корне репозитория выполните следующие команды.
 
-| | |
+```powershell
+cargo build --release --locked -p smooth-shell
+cargo test --workspace --locked
+```
+
+Готовый файл — `target\release\smooth.exe`. При первой сборке Cargo загрузит зависимости, в том числе закреплённую версию BatteryHub.
+
+<a name="what-it-costs"></a>
+
+## Производительность
+
+В версии 0.7.2 файл `smooth.exe` весит около 6,3 МБ. Для сравнения ниже приведены **замеры оригинального Smooth до интеграции BatteryHub**. Их выполнили в декабре 2026 года на Windows 11 (сборка 26300) с Ryzen 7 9800X3D и Radeon RX 7900 XTX.
+
+| Показатель оригинальной сборки | Результат |
 |---|---|
-| [`crates/motion`](crates/motion) | springs that can be interrupted at any moment |
-| [`crates/shapes`](crates/shapes) | colours, palettes from a wallpaper, rectangles |
-| [`crates/compose`](crates/compose) | glass, shadows, text and springs on the Windows compositor |
-| [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
-| [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
-| [`crates/shell`](crates/shell) | the program |
+| Размер EXE | 3,6 МБ |
+| Время до появления панели | 120–150 мс |
+| Память на одном экране 1080p | 25 МБ, после открытия «Пуска» — 36 МБ |
+| Память на трёх экранах | 37 МБ |
+| Нагрузка в простое с виджетами процессора, памяти и диска | 0,4–0,9% одного из 16 логических процессоров |
+| Память процесса восстановления панели | Менее 1 МБ |
 
-[docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
-The film and the banner above are code too: see [`film`](film).
+Между событиями интерфейс спит. Анимациями управляет композитор Windows. Виджеты нагрузки обновляются каждые две секунды, а во время воспроизведения музыки Smooth также обновляет звуковую волну.
 
-## Licence
+<a name="known-limits"></a>
 
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+## Ограничения
 
-Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+- Виртуальными рабочими столами и <kbd>Win</kbd> + <kbd>Tab</kbd> управляет Windows. Ночной свет и трансляция экрана открывают соответствующие настройки Windows.
+- Если активно окно с правами администратора, сочетания <kbd>Win</kbd> и <kbd>Alt</kbd> + <kbd>Tab</kbd> могут обрабатываться самой Windows.
+- Для системной батареи ноутбука, регулировки яркости и подключения к Wi-Fi часть проверок проводилась на тестовых данных. Сенсорные экраны, редакторы методов ввода (IME), эксклюзивный полноэкранный режим игр и ARM64 требуют отдельной проверки.
+
+<a name="the-code"></a>
+
+## Исходный код
+
+| Модуль | Назначение |
+|---|---|
+| [`crates/shell`](crates/shell) | Панель, окна, настройки и интеграция BatteryHub |
+| [`crates/platform`](crates/platform) | Окна Windows, звук, медиасеансы, уведомления, сеть и панель задач |
+| [`crates/core`](crates/core) | Настройки, данные и логика приложения |
+| [`crates/compose`](crates/compose) | Стекло, тени, текст и композиция интерфейса |
+| [`crates/shapes`](crates/shapes) | Геометрия, цвета и палитры обоев |
+| [`crates/motion`](crates/motion) | Анимации с пружинной динамикой |
+
+[Архитектура](docs/DESIGN.md) · [Как предложить изменения](CONTRIBUTING.md) · [Исходники ролика и баннера](film)
+
+<a name="licence"></a>
+
+## Лицензия
+
+Форк [Smooth](https://github.com/fursonek/smooth) распространяется по [GNU GPL версии 3](LICENSE). Модуль [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor) использует GPL-3.0-or-later. См. [уведомления о сторонних компонентах](BATTERYHUB-NOTICES.md). Для `motion`, `shapes` и `compose` можно выбрать MIT или Apache-2.0. Данные о погоде предоставляет [Open-Meteo](https://open-meteo.com) по лицензии CC BY 4.0.
+
+Smooth — независимый проект, не связанный с Microsoft. Windows — товарный знак Microsoft.
+
+[Читать на английском](README.en.md)

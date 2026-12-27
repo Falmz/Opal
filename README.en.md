@@ -1,0 +1,225 @@
+<p align="center"><a href="README.md" lang="ru">Русский</a> · <strong>English</strong></p>
+
+<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The Smooth bar over three wallpapers, with music, a notification and volume in the centre"></p>
+
+<h1 align="center">Smooth + BatteryHub</h1>
+
+<p align="center">A floating taskbar for Windows 11 that shows battery levels for your wireless devices.</p>
+
+<p align="center">
+  <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/smooth.exe">Download smooth.exe for Windows 11 x64</a></strong> ·
+  <a href="https://github.com/Falmz/smooth/releases/latest">Latest release and ZIP</a> ·
+  <a href="CHANGELOG.md">Release notes in Russian</a>
+</p>
+
+This fork of [Smooth](https://github.com/fursonek/smooth) puts [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) readings next to your open apps. Everything runs from one EXE. Match the bar, menus and icons to your wallpaper or choose your own colours.
+
+[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
+
+## Getting started
+
+1. [Download smooth.exe](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe) to a folder you can write to. If Smooth is already running, right-click its bar and choose **Quit**. Starting another copy with the same profile opens the running copy’s settings.
+2. To try Smooth alongside the Windows taskbar, open PowerShell in the download folder and run `.\smooth.exe --try`. Windows keeps its usual keyboard shortcuts in this mode.
+3. To replace the taskbar, quit the trial and double-click `smooth.exe`. You can run it as a standard user.
+
+**Interface language.** Right-click the bar and open **Settings → General → Language**. If the interface is in Russian, choose **Настройки → Основные → Язык → English**. Smooth supports English, Polish and Russian. **Automatic** follows your Windows preferences. Changes apply immediately, including in BatteryHub.
+
+> The EXE is unsigned, so Windows may show a warning the first time you run it. A [Windows guide in Russian](docs/BatteryHub.ru.md) also covers setup, updates and customisation.
+
+![Dark theme with quick settings, the home panel and Start above the bar](docs/images/dark.jpg)
+
+## BatteryHub
+
+<p align="center"><img src="docs/images/batteryhub.png" width="420" alt="Sample BatteryHub readings for a mouse, controller, earbuds and keyboard"></p>
+
+The bar shows up to two readings, or one on a narrow screen. Low batteries take priority. Click the BatteryHub island to see all devices. If you have just connected a device, wake it and click **Refresh**.
+
+- Show or hide the island under **Settings → Bar → Islands → BatteryHub**. Drag it to change its position.
+- While you work, Smooth checks local devices on a background thread about once a minute. Automatic checks pause when you are idle, when Smooth steps aside for a game or when the shell is hidden. Turning off the island stops future checks.
+- Support depends on the device and connection type. Check the [list of supported devices](https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/ed292953dd4254bf6f9b9908586c2084516f6d41/DEVICES.md).
+
+The EXE includes the battery readers. You don’t need to install BatteryHub separately. Its standalone taskbar, history, add-ons and hardware controls are outside this integration.
+
+To check your devices without starting another bar, run this PowerShell command to save a preview.
+
+```powershell
+.\smooth.exe --render batteryhub-live batteries.png
+```
+
+## Colours and icons
+
+**Interface colours.** Turn on **Settings → Colours → Wallpaper Engine colours**. The bar, menus and widgets, including BatteryHub, share a palette based on the wallpaper preview on your main display.
+
+**Custom palette.** Under **Colours**, pick any of the 18 elements. Adjust the colour and opacity with the sliders or enter a hex value and press <kbd>Enter</kbd>. For example, `#FFA860` gives you orange and `#FFA86080` makes it about half opaque. A dot marks your overrides. They stay in place when you change wallpapers. **Reset colour** restores automatic selection for one element. **Reset all** restores it for the entire palette.
+
+<p align="center"><img src="docs/images/colors-en.png" width="760" alt="The Colours page with 18 palette entries, a hex field and RGBA sliders"></p>
+
+**App icons.** Open **Settings → Bar → Apps → Icon style** to preview each option.
+
+| Original | Smooth | Wallpaper | Accent colour |
+|:---:|:---:|:---:|:---:|
+| ![Original app colours](docs/images/icons-original.png) | ![Monochrome icons](docs/images/icons-smooth.png) | ![Warm wallpaper tint](docs/images/icons-wallpaper.png) | ![Teal accent](docs/images/icons-accent.png) |
+| Default app colours | Match the light or dark theme | A separate tint for each display | The accent you chose in Colours |
+
+For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. This switch works independently of the interface palette. Smooth uses the project’s local preview, so the tint changes when you switch wallpapers and stays steady during animation. If the preview is unavailable, Smooth uses the Windows wallpaper. Windows shortcuts keep their original icons.
+
+**Transparency.** There are two sliders at the top of **Settings → Bar**. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible.
+
+## Updates
+
+Go to **Settings → About** and click **Look for a new one** or **Look again**. If an update is available, choose **See what is new → Update now**.
+
+By default, Smooth checks [stable releases of Falmz/smooth](https://github.com/Falmz/smooth/releases) shortly after launch and every six hours. It verifies the file size, SHA-256 and version before replacing the EXE. Smooth restarts when the PC is idle. If the new version fails to start, Smooth restores the previous one.
+
+- To receive notifications and install updates yourself, turn off **Install automatically**.
+- To disable background checks, turn off **Look for new versions**.
+
+**If the update fails**, including when version 0.6.0 can’t reach GitHub, [download the latest EXE](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe). Right-click the Smooth bar, choose **Quit**, replace the old EXE with the new one using the same filename, then start it.
+
+## What it does
+
+Smooth replaces the Windows 11 taskbar, Start menu, window switcher and quick settings. It is a native Rust application that uses the Windows compositor. It runs without a browser engine, a background service or an account.
+
+**The bar.** Drag apps and islands to reorder them. Add weather, CPU and memory usage, disks, network activity, GitHub contributions, screen time or wallpaper. Icons grow under the pointer. Apps that need attention turn amber. Place the bar at the top or bottom and let it hide automatically. Move the pointer to the edge of the screen to bring it back.
+
+Under **Settings → Bar** you can change how the bar behaves.
+
+- Turn off **On every screen** to use only the main display. With several bars, **Open apps** lets you show all open apps or just the ones with a window on that screen.
+- Turn on **Floating panels** to open menus above or below the bar without shifting its icons.
+- Open **Tray icons** or choose **Pin icons** in quick settings. Pinned icons appear as a group while their apps are running. Drag the group to move it. When space runs out, click the count to see the rest.
+
+**The centre pill** shows music, a timer, the next event, notifications, volume changes and camera or microphone activity. Copy a sign-in code right from a notification. Click the pill to open the home panel with a player, focus mode, to-do list, calendar and recent files. Try adding an event by typing `Dentist at 3 pm tomorrow`.
+
+Hover over a player on the bar to control music from its window preview. The controls appear when Smooth can match that app to a single Windows media session. Turn off **Settings → Home panel → Music** to hide them.
+
+**Clipboard and screenshots.** Search copied text, links, colours, files and pictures. Pin items you use often. A screenshot stays in the pill for a few seconds. Drag it into a chat or folder, or open it to draw on it. If clipboard history is on, you can find it there later.
+
+![Clipboard history and a screenshot in the pill](docs/images/clipboard.jpg)
+
+**Start and search.** Press <kbd>Win</kbd> to find an app, Steam game, setting or file. Try `timer 10`, `yt lo-fi`, `gh rust` or a calculation. Right-click an app to pin it, open its folder, run it as administrator or uninstall it.
+
+**Quick settings** give you Wi-Fi, Bluetooth, audio output, per-app volume, monitor brightness, power mode, a colour picker and tray icons.
+
+**AI limits.** Rings on the bar show how much of each allowance remains across [T3 Code](https://github.com/pingdotgg/t3code), Claude Code, Codex and [custom sources](#limits-from-anywhere). Click to check reset times and see how long the allowance is likely to last. Turn on **Settings → Notifications → Agents** for notifications when a T3 Code agent finishes, asks a question or needs permission. Click a notification to open the thread.
+
+![Light theme with weather, the home panel and Start](docs/images/light.jpg)
+
+Smooth supports keyboard navigation and screen readers. Animations have three speeds and a calmer style. Turning off animations in Windows also disables them in Smooth.
+
+## Shortcuts
+
+| Keys or action | Result |
+|---|---|
+| <kbd>Win</kbd> | Open Start and search |
+| <kbd>Win</kbd> + <kbd>1</kbd>…<kbd>9</kbd> | Switch to that app on the bar. Add <kbd>Shift</kbd> to open a new window |
+| <kbd>Win</kbd> + <kbd>A</kbd> | Open quick settings |
+| <kbd>Win</kbd> + <kbd>B</kbd> | Focus the tray icons. Use the arrows to select one and <kbd>Shift</kbd> + <kbd>F10</kbd> or the Menu key to open its menu |
+| <kbd>Win</kbd> + <kbd>V</kbd> | Open clipboard history. Type to search, select with the arrows and press <kbd>Enter</kbd> to paste |
+| In clipboard history | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> copies without pasting, <kbd>Ctrl</kbd> + <kbd>P</kbd> pins an item, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches filters |
+| <kbd>Alt</kbd> + <kbd>Tab</kbd> | Switch windows. Type to filter, press a number to jump or <kbd>Delete</kbd> to close |
+| Middle-click an app | Open a new window. To close all its windows, turn on **Settings → Bar → Apps → Middle-click to close an app** |
+| Drag a window preview | Move the window, including to another monitor. <kbd>Esc</kbd> cancels the move |
+| Right-click | Open a menu. Hold <kbd>Shift</kbd> while right-clicking a tray icon to pin it, unpin it or quit its app |
+
+In **Settings → Shortcuts** you can hand system shortcuts back to Windows.
+
+## Installation and recovery
+
+Run these commands in PowerShell from the folder containing `smooth.exe`. Pick the one you need.
+
+| Command | Action |
+|---|---|
+| `.\smooth.exe --try` | Run alongside the Windows taskbar |
+| `.\smooth.exe` | Start Smooth or open the running copy’s settings |
+| `.\smooth.exe --install` | Install in `%LOCALAPPDATA%\Programs\Smooth`, create a shortcut and start the installed copy |
+| `.\smooth.exe --version` | Show the version |
+| `.\smooth.exe --quit` | Quit Smooth |
+| `.\smooth.exe --restore` | Bring back the Windows taskbar |
+| `.\smooth.exe --uninstall` | Remove the installed copy. Smooth asks separately whether to delete your data |
+
+Smooth saves the taskbar’s state before hiding it. A small guard process watches the main program and restores the Windows taskbar when Smooth quits or crashes. After a crash it also tries to restart Smooth if the program ran for at least a minute. If the taskbar stays hidden, run `.\smooth.exe --restore`.
+
+**Switching from the original Smooth?** Both versions share an installation folder and startup settings. To keep the original installation, run the fork without `--install`. Settings, to-do lists and clipboard history live in `%LOCALAPPDATA%\Smooth`. The fork reads `config.toml` until it saves its own `config-batteryhub.toml`. To isolate the data files, set the `SMOOTH_HOME` environment variable before launching.
+
+## Privacy
+
+Smooth collects no telemetry. Update checks are on by default. Other network activity depends on the features you enable and the actions you take.
+
+| Feature | Data used |
+|---|---|
+| Updates | GitHub receives release and download requests and sees your IP address and the application name |
+| Weather | [Open-Meteo](https://open-meteo.com) receives your town search and the coordinates of the place you choose |
+| GitHub activity | Smooth requests the public contributions page for the username you enter |
+| Calendars | Smooth fetches the `.ics` URLs you add |
+| AI limits | Smooth reads local data or fetches an `https://` URL you supply |
+| Web search | Your search opens in the browser |
+
+Smooth detects sign-in codes locally in Windows notifications. Clipboard history, including images, stays on your computer. You can turn it off. Smooth skips entries that password managers mark as private. It reads T3 Code and Codex limits from local files and Claude Code usage from the status line you can connect in settings.
+
+## Limits from anywhere
+
+Under **Settings → AI limits → Something else**, enter a path to a JSON file or an HTTPS URL. This example shows 40 out of 200 units used in a 30-day window.
+
+```json
+{
+  "name": "Budget",
+  "windows": [
+    { "label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }
+  ]
+}
+```
+
+Without `of`, `used` is a percentage. The optional fields `resets_at` and `minutes` specify the reset time (a date or Unix timestamp in seconds) and the length of the window in minutes. For multiple accounts, supply an array of objects or `{"accounts": [...]}`. Smooth reads the source again every few minutes.
+
+## Build
+
+You need Windows 11 x64, [Rust](https://rustup.rs) 1.99 or later, Visual Studio C++ Build Tools and a Windows SDK. Run these commands from the repository root.
+
+```powershell
+cargo build --release --locked -p smooth-shell
+cargo test --workspace --locked
+```
+
+The executable is `target\release\smooth.exe`. The first build fetches dependencies, including the pinned BatteryHub revision.
+
+## Performance
+
+The `smooth.exe` file in version 0.7.2 is about 6.3 MB. For comparison, these are **measurements of the original Smooth before BatteryHub was integrated**. The upstream project tested a release build in December 2026 on Windows 11 build 26300 with a Ryzen 7 9800X3D and Radeon RX 7900 XTX.
+
+| Original build | Result |
+|---|---|
+| EXE size | 3.6 MB |
+| Time from launch to the bar appearing | 120–150 ms |
+| Private memory on one 1080p display | 25 MB, rising to 36 MB after opening Start |
+| Private memory on three displays | 37 MB |
+| Idle CPU with the CPU, memory and disk islands enabled | 0.4–0.9% of one of 16 logical cores |
+| Guard process memory | Under 1 MB |
+
+The interface sleeps between events. The Windows compositor handles animation. Usage islands refresh every two seconds, and Smooth also updates the waveform while music plays.
+
+## Known limits
+
+- Windows handles virtual desktops and <kbd>Win</kbd> + <kbd>Tab</kbd>. Night light and casting open the corresponding Windows settings.
+- When an elevated window has focus, Windows may handle <kbd>Win</kbd> and <kbd>Alt</kbd> + <kbd>Tab</kbd> itself.
+- Testing for laptop battery status, brightness control and joining Wi-Fi networks has relied partly on simulated data. Touch screens, input method editors (IMEs), exclusive fullscreen games and ARM64 still need testing.
+
+## The code
+
+| Module | Responsibility |
+|---|---|
+| [`crates/shell`](crates/shell) | Bar, panels, settings and BatteryHub integration |
+| [`crates/platform`](crates/platform) | Windows integration, sound, media sessions, notifications, network and taskbar |
+| [`crates/core`](crates/core) | Settings, data and application logic |
+| [`crates/compose`](crates/compose) | Glass, shadows, text and composition |
+| [`crates/shapes`](crates/shapes) | Geometry, colours and wallpaper palettes |
+| [`crates/motion`](crates/motion) | Interruptible spring animations |
+
+[Architecture](docs/DESIGN.md) · [Contributing](CONTRIBUTING.md) · [Film and banner source](film)
+
+## Licence
+
+This fork of [Smooth](https://github.com/fursonek/smooth) is licensed under the [GNU GPL, version 3](LICENSE). [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor) uses GPL-3.0-or-later. See the [third-party notices](BATTERYHUB-NOTICES.md). You can use `motion`, `shapes` and `compose` under MIT or Apache-2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+
+Smooth is an independent project with no affiliation with or endorsement by Microsoft. Windows is a trademark of Microsoft.
+
+[Read in Russian](README.md)
