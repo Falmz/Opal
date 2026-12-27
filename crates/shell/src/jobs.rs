@@ -474,7 +474,7 @@ pub fn engine(link: &Link, revision: u64, monitors: Vec<os::util::Monitor>, mut 
     });
 }
 
-/// The first overlay is the one used for Smooth's main accent and wallpaper preview.
+/// The first overlay is the one used for Opal's main accent and wallpaper preview.
 pub fn wallpaper(link: &Link, request: u64, screens: Vec<os::util::Monitor>, glass: bool, icons: bool) {
     let link = link.clone();
     thread("wallpaper", move || link.send(sample_wallpapers(request, &screens, glass, icons, os::wallpaper::current)));

@@ -27,21 +27,33 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
-      # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+        run: test "$(target/release/Opal.exe --version | tr -d '\r')" = "Opal ${TAG#v}"
+      - name: Publish both names for the same binary unless the release was prepared manually
+        id: publish
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists"
+            exit 0
+          fi
+          cp target/release/Opal.exe target/release/smooth.exe
+          gh release create "$TAG" target/release/Opal.exe target/release/smooth.exe --verify-tag --title "Opal ${TAG#v}" --notes-file notes.md
+          echo "created=yes" >> "$GITHUB_OUTPUT"
       - name: Publish update metadata for clients without API access
+        if: steps.publish.outputs.created == 'yes'
         shell: pwsh
         run: |
-          $exe = Get-Item -LiteralPath 'target/release/smooth.exe'
+          $exe = Get-Item -LiteralPath 'target/release/Opal.exe'
           $sha = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $release.tag_name -cne $env:TAG -or $release.draft -ne $false -or $release.prerelease -ne $false) {
             throw 'Expected the published stable release for this tag'
           }
-          $files = @($release.assets | Where-Object { $_.name -ceq 'smooth.exe' })
-          if ($files.Count -ne 1 -or $files[0].size -ne $exe.Length -or $files[0].digest -cne "sha256:$sha") {
-            throw 'GitHub asset size or SHA-256 does not match the build'
+          $files = foreach ($name in 'Opal.exe', 'smooth.exe') {
+            $matching = @($release.assets | Where-Object { $_.name -ceq $name })
+            if ($matching.Count -ne 1 -or $matching[0].size -ne $exe.Length -or $matching[0].digest -cne "sha256:$sha") {
+              throw "GitHub asset $name does not match the build"
+            }
+            $matching[0]
           }
           $metadata = [ordered]@{
             tag_name = $release.tag_name

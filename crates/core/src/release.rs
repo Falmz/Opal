@@ -6,7 +6,8 @@ use std::fmt;
 /// Where releases come from.
 pub const REPO: &str = "Falmz/smooth";
 /// The file of a release that is the program.
-const FILE: &str = "smooth.exe";
+const FILE: &str = "Opal.exe";
+const LEGACY_FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
@@ -62,7 +63,11 @@ pub fn read(json: &str) -> Option<Release> {
     if tag != format!("v{version}") {
         return None;
     }
-    let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
+    let assets = v.get("assets")?.as_array()?;
+    let (name, file) = [FILE, LEGACY_FILE].into_iter().find_map(|name| {
+        let file = assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(name))?;
+        Some((name, file))
+    })?;
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
         version,
@@ -76,7 +81,7 @@ pub fn read(json: &str) -> Option<Release> {
     let id = r.api.strip_prefix(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))?;
     let ours = !id.is_empty()
         && id.bytes().all(|b| b.is_ascii_digit())
-        && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{FILE}")
+        && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
         && r.page == format!("https://github.com/{REPO}/releases/tag/{tag}");
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
@@ -202,6 +207,29 @@ mod tests {
         assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
+    }
+    #[test]
+    fn prefers_opal_with_the_matching_download_path() {
+        let add_opal = |v: &mut Value| {
+            let mut file = v["assets"][0].clone();
+            file["name"] = "Opal.exe".into();
+            file["browser_download_url"] = "https://github.com/Falmz/smooth/releases/download/v0.3.0/Opal.exe".into();
+            v["assets"].as_array_mut().unwrap().push(file);
+        };
+        assert!(answer(add_opal).unwrap().url.ends_with("/Opal.exe"));
+        assert!(answer(|v| {
+            add_opal(v);
+            v["assets"].as_array_mut().unwrap().remove(0);
+        })
+        .is_some());
+        assert_eq!(answer(|v| v["assets"][0]["name"] = "Opal.exe".into()), None);
+        assert_eq!(
+            answer(|v| {
+                add_opal(v);
+                v["assets"][1]["digest"] = Value::Null;
+            }),
+            None
+        );
     }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]

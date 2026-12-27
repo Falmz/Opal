@@ -508,18 +508,18 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("Smooth gets updates from Falmz/smooth on GitHub. You can turn off update checks or automatic installation under About. Weather from Open-Meteo, calendars you add and public GitHub activity are optional. Web searches open in your browser."));
+            l.note(tr("Opal gets updates from Falmz/smooth on GitHub. You can turn off update checks or automatic installation under About. Weather from Open-Meteo, calendars you add and public GitHub activity are optional. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section("Smooth + BatteryHub");
+            l.section(smooth_core::APP);
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
                 (Stage::Pending, _) => l.button(&title, tr("Update downloaded. Waiting for the PC to be idle."), tr("See what is new"), Act::Open(What::Update)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Opal {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
@@ -527,7 +527,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Look for new versions"), tr("Checks Falmz/smooth on GitHub every 6 hours"), cfg.general.updates, |c| c.general.updates ^= true);
             if cfg.general.updates {
-                l.toggle(tr("Install automatically"), tr("Smooth restarts to install updates when the PC is idle"), cfg.general.auto_install, |c| c.general.auto_install ^= true);
+                l.toggle(tr("Install automatically"), tr("Opal restarts to install updates when the PC is idle"), cfg.general.auto_install, |c| c.general.auto_install ^= true);
             }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);

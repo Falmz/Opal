@@ -3,14 +3,14 @@
 use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
-use smooth_core::APP;
+use smooth_core::{APP, LEGACY_ID};
 use smooth_platform::{apps, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use windows::core::{w, Error, HSTRING};
+use windows::core::{Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -32,15 +32,15 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 }
 
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, LEGACY_ID).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, LEGACY_ID).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, LEGACY_ID);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, LEGACY_ID, &format!("\"{}\"", exe().display()))
     } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        util::reg_delete(HKEY_CURRENT_USER, RUN, LEGACY_ID);
         Ok(())
     }
 }
@@ -48,11 +48,35 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
-fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+/// In-place updates must keep the original location and startup approval.
+fn installed() -> PathBuf {
+    let dir = util::reg_text(HKEY_CURRENT_USER, REMOVE, "InstallLocation").map(PathBuf::from);
+    install_path(&folder("LOCALAPPDATA", "Programs"), dir.as_deref())
 }
-fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+fn install_path(programs: &Path, registered: Option<&Path>) -> PathBuf {
+    let legacy = programs.join(LEGACY_ID);
+    if registered == Some(legacy.as_path()) {
+        legacy.join("smooth.exe")
+    } else {
+        programs.join(APP).join("Opal.exe")
+    }
+}
+fn shortcut(name: &str) -> PathBuf {
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs").join(format!("{name}.lnk"))
+}
+fn points_to(link: &Path, target: &Path) -> bool {
+    apps::link_target(&link.to_string_lossy()).is_some_and(|s| s.eq_ignore_ascii_case(&target.to_string_lossy()))
+}
+fn update_shortcut(to: &Path) -> Done {
+    let (old, new) = (shortcut(LEGACY_ID), shortcut(APP));
+    if new.exists() && !points_to(&new, to) {
+        return Err(wrong(format!("{} {}", tr("This file cannot be read"), new.display())));
+    }
+    apps::write_link(&new, &to.to_string_lossy(), "", tr("A shell for Windows 11"))?;
+    if old.exists() && points_to(&old, to) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -64,28 +88,32 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Smooth is still running")))
+    Err(wrong(tr("Opal is still running")))
 }
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
+    let (from, to) = (exe(), installed());
+    let home = to.parent().unwrap();
     if from != to {
+        if to.exists() && util::reg_text(HKEY_CURRENT_USER, REMOVE, "InstallLocation").map(PathBuf::from).as_deref() != Some(home) {
+            return Err(wrong(format!("{} {}", tr("This file cannot be read"), to.display())));
+        }
         stop(&to)?;
-        std::fs::create_dir_all(home()).map_err(wrong)?;
+        std::fs::create_dir_all(home).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
-    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    update_shortcut(&to)?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
         ("DisplayVersion", env!("CARGO_PKG_VERSION")),
         ("Publisher", env!("CARGO_PKG_AUTHORS")),
         ("DisplayIcon", &path),
-        ("InstallLocation", &home().to_string_lossy()),
+        ("InstallLocation", &home.to_string_lossy()),
         ("UninstallString", &format!("\"{path}\" --uninstall")),
     ] {
         util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, v)?;
@@ -95,8 +123,8 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        if util::reg_text(HKEY_CURRENT_USER, RUN, LEGACY_ID).is_some() {
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, LEGACY_ID, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }
@@ -105,11 +133,17 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = installed();
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
+    let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayName", APP);
+    // Keep a deleted Start menu shortcut deleted. Only migrate our own link.
+    let old = shortcut(LEGACY_ID);
+    if old.exists() && points_to(&old, &to) {
+        let _ = update_shortcut(&to);
+    }
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion", env!("CARGO_PKG_VERSION"));
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
 }
@@ -117,16 +151,25 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Opal from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
+    let to = installed();
+    let home = to.parent().unwrap();
+    if util::reg_text(HKEY_CURRENT_USER, REMOVE, "InstallLocation").map(PathBuf::from).as_deref() != Some(home) {
+        return Ok(());
+    }
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     let _ = claude_undo();
     set_autostart(false)?;
-    let _ = std::fs::remove_file(shortcut());
+    for link in [shortcut(APP), shortcut(LEGACY_ID)] {
+        if link.exists() && points_to(&link, &to) {
+            let _ = std::fs::remove_file(link);
+        }
+    }
     if exe() == to {
         crate::update::clean();
     }
@@ -136,17 +179,27 @@ pub fn uninstall() -> Done {
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Opal has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
-        let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
+        let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home.display());
         Command::new("cmd.exe").raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(wrong)?;
     } else {
         let _ = std::fs::remove_file(&to);
-        let _ = std::fs::remove_dir(home());
+        let _ = std::fs::remove_dir(home);
     }
     Ok(())
+}
+
+#[test]
+fn the_installed_copy_keeps_its_path_across_the_rename() {
+    let base = Path::new(r"C:\Programs");
+    let opal = base.join(r"Opal\Opal.exe");
+    assert_eq!(install_path(base, None), opal);
+    assert_eq!(install_path(base, Some(&base.join("Opal"))), opal);
+    assert_eq!(install_path(base, Some(&base.join("Smooth"))), base.join(r"Smooth\smooth.exe"));
+    assert_eq!(install_path(base, Some(Path::new(r"C:\Unrelated"))), opal);
 }
 
 pub fn failed(e: &Error) {
@@ -154,7 +207,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), &HSTRING::from(APP), MB_OK | MB_ICONERROR);
     }
 }
 

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "smooth [option]
+const HELP: &str = "Opal [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --render batteryhub-live out.png   read device batteries once and save a preview
@@ -41,8 +41,8 @@ const HELP: &str = "smooth [option]
   --uninstall   remove that copy
   --version";
 
-const HELP_RU: &str = "smooth [параметр]
-  без параметров   запустить Smooth или открыть его настройки
+const HELP_RU: &str = "Opal [параметр]
+  без параметров   запустить Opal или открыть его настройки
   --try            пробный запуск рядом с панелью задач Windows без перехвата клавиш
   --render batteryhub-live out.png   проверить заряд и сохранить снимок виджета
   --quit           закрыть работающую копию
@@ -98,7 +98,7 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
-        "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
+        "--version" => println!("{} {}", update::version_name(&std::env::current_exe().unwrap_or_default()), env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{help}"),
         other => {
             let message = if i18n::russian() { "Неизвестный параметр" } else { "unknown option" };

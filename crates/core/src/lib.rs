@@ -22,5 +22,7 @@ pub mod usage;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 
-/// The one place the product name lives.
-pub const APP: &str = "Smooth";
+/// Product name shown in the UI and by the executable.
+pub const APP: &str = "Opal";
+/// Stable identity for the existing profile, startup entry and pre-Opal update probes.
+pub const LEGACY_ID: &str = "Smooth";

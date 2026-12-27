@@ -1936,8 +1936,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Updated) => self.say_update(&tr("Opal is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Failed(v)) => self.say_update(&tr("Opal {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -1986,8 +1986,8 @@ impl App {
             if looking {
                 return;
             }
-            let hint = if self.st.update.busy() { tr("Smooth restarts to install updates when the PC is idle") } else { tr("Click to see what is new") };
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), hint);
+            let hint = if self.st.update.busy() { tr("Opal restarts to install updates when the PC is idle") } else { tr("Click to see what is new") };
+            self.say_update(&tr("Opal {} is here").replace("{}", &v.to_string()), hint);
         }
     }
 

@@ -1,7 +1,25 @@
 # Changes
 
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Smooth: what they will notice, in plain words.
+those who use Opal: what they will notice, in plain words.
+
+## 0.7.3
+
+### Русский
+
+**Smooth + BatteryHub теперь называется Opal.** Заряд устройств, настройки оформления и выбранный язык сохраняются.
+
+- В Smooth 0.7.2 откройте **Настройки → О программе → Проверить обновления**. Когда появится версия 0.7.3, нажмите **Что нового → Обновить**. Если автоматическая установка включена, можно дождаться перезапуска во время простоя.
+- При обновлении через программу сохраняются старое имя файла и путь к нему. После перезапуска в разделе «О программе» появится **Opal 0.7.3**.
+- Для ручной установки [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.3/Opal.exe). Если Smooth запущен, сначала выберите **Выйти** в меню панели. Файл `smooth.exe` в этом выпуске нужен для обновления старых версий. Достаточно одного EXE.
+
+### English
+
+**Smooth + BatteryHub is now called Opal.** Battery monitoring, appearance settings and your language selection carry over.
+
+- In Smooth 0.7.2, open **Settings → About → Look for a new one**, then select **See what is new → Update now**. If automatic installation is enabled, you can wait for the app to restart while your PC is idle.
+- An in-app update keeps your existing filename and location. After the restart, **About** shows **Opal 0.7.3**.
+- For a manual installation, [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.3/Opal.exe). Quit Smooth from the bar menu before running Opal. The `smooth.exe` asset lets older versions update automatically. You only need one EXE.
 
 ## 0.7.2
 

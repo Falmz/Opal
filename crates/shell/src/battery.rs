@@ -36,7 +36,7 @@ pub struct Device {
 }
 
 // BatteryHub's library returns English driver strings. Keep the original snapshot
-// so changing Smooth's language never requires polling a device again.
+// so changing Opal's language never requires polling a device again.
 impl Device {
     pub fn display_name(&self, ru: bool) -> Cow<'_, str> {
         let name = self.name.as_str();

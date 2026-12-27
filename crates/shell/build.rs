@@ -4,8 +4,10 @@ fn main() {
     let mut r = winresource::WindowsResource::new();
     r.set_icon("res/smooth.ico")
         .set_manifest_file("res/smooth.manifest")
-        .set("ProductName", "Smooth + BatteryHub")
-        .set("FileDescription", "Smooth with wireless device battery monitoring")
+        .set("ProductName", "Opal")
+        .set("FileDescription", "Opal")
+        .set("InternalName", "Opal")
+        .set("OriginalFilename", "Opal.exe")
         .set("LegalCopyright", "Smooth and BatteryHub contributors, GPL-3.0");
     if let Err(e) = r.compile() {
         // The program works without it, for those who build without the resource compiler.

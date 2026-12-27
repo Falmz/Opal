@@ -27,6 +27,15 @@ pub fn memory_file() -> PathBuf {
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
+/// Older clients run <any-name>.new.exe --version and require their original product ID.
+/// Keep this handshake stable even for an update of a renamed portable copy.
+pub fn version_name(path: &Path) -> &'static str {
+    if path.file_name().is_some_and(|s| s.to_string_lossy().ends_with(".new.exe")) {
+        smooth_core::LEGACY_ID
+    } else {
+        smooth_core::APP
+    }
+}
 /// The files next to the program that updating needs: the one to come and the one before.
 fn new(exe: &Path) -> PathBuf {
     exe.with_extension("new.exe")
@@ -90,8 +99,8 @@ fn prepare(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), String> {
         f.sync_all()
     };
     // A folder that belongs to administrators, for example.
-    write().map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
+    write().map_err(|e| format!("{} {e}", tr("Opal cannot change its own file:")))?;
+    if says(&new).as_deref() != Some(&format!("{} {}", version_name(&new), r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
@@ -116,7 +125,7 @@ fn replace(exe: &Path, r: &Release, trial: bool) -> Result<(), String> {
     }
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
+    swapped.map_err(|e| format!("{} {e}", tr("Opal cannot change its own file:")))?;
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -215,6 +224,15 @@ mod tests {
         assert!(matches!(latest(|_| Some(json.replace("Falmz", "untrusted"))), Answer::Silence));
         assert!(matches!(latest(|_| None), Answer::Silence));
     }
+    #[test]
+    fn product_and_staged_versions() {
+        for name in ["Opal.exe", "smooth (1).exe", "portable.exe"] {
+            let path = Path::new(name);
+            assert_eq!(version_name(path), "Opal");
+            assert_eq!(version_name(&new(path)), "Smooth");
+        }
+    }
+
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");

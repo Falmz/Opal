@@ -1,4 +1,4 @@
-//! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
+//! Draws any view into a file, without touching the screen: `Opal --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper|accent] [engine] [engine-theme] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [icons=original|opal|wallpaper|accent] [engine] [engine-theme] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let style = match val("icons") {
             Some("wallpaper") => IconStyle::Wallpaper,
-            Some("smooth") => IconStyle::Smooth,
+            Some("opal" | "smooth") => IconStyle::Smooth,
             Some("accent") => IconStyle::Accent,
             _ => IconStyle::Original,
         };
@@ -452,7 +452,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head(sample("New", "Что нового").into()),
-        item(sample("Smooth updates itself: the pill tells when there is a new version, one click brings it.", "Когда появится новая версия, в капсуле появится кнопка обновления.")),
+        item(sample("Opal updates itself: the pill tells when there is a new version, one click brings it.", "Когда появится новая версия, в капсуле появится кнопка обновления.")),
         item(sample("Windows can be moved to another screen by dragging their preview.", "Перетащите миниатюру окна, чтобы переместить его на другой экран.")),
         Note::Head(sample("Better", "Улучшения").into()),
         item(sample("Alt+Tab lays windows out wider than tall.", "В меню Alt+Tab миниатюры окон стали шире.")),
