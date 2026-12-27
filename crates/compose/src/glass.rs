@@ -94,6 +94,7 @@ pub struct Glass {
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
+    background_opacity: Cell<f32>,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
     /// Not clipped; its origin is the overlay's origin too.
@@ -172,6 +173,7 @@ impl Glass {
             tint,
             shadow,
             rim,
+            background_opacity: Cell::new(1.0),
             content,
             above,
             anchor: Cell::new((0.0, 0.0)),
@@ -258,6 +260,23 @@ impl Glass {
         let r = s.shadow_reach;
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    /// Leave the content, floating sprites and the root's pop animation alone.
+    /// Both the backdrop and the content live inside the same rounded clip.
+    pub fn set_background_opacity(&self, opacity: f32) -> Result<()> {
+        if self.background_opacity.get() == opacity {
+            return Ok(());
+        }
+        self.backdrop.SetOpacity(opacity)?;
+        self.tint.SetOpacity(opacity)?;
+        self.shadow.SetOpacity(opacity)?;
+        self.rim.SetOpacity(opacity)?;
+        if let Some(frost) = &*self.frost.borrow() {
+            frost.SetOpacity(opacity)?;
+        }
+        self.background_opacity.set(opacity);
+        Ok(())
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

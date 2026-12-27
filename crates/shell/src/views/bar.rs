@@ -375,7 +375,7 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
     f.gap(5.0);
     for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0), st.cfg.bar.icon_opacity));
     }
     if visible < pins.len() {
         f.add(36.0, |ui, r| {

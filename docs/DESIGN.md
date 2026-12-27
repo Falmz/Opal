@@ -281,14 +281,16 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 
-## Wallpaper Engine icon colours
+## Wallpaper Engine and appearance
 
-When the bar uses Wallpaper mode and `bar.wallpaper_engine` is enabled, a background job looks for the running Wallpaper Engine process in the current Windows session.
+When `look.wallpaper_engine` is enabled, or the bar uses Wallpaper mode with `bar.wallpaper_engine` enabled, a single background job looks for the running Wallpaper Engine process in the current Windows session.
 The worker reads the local configuration next to the executable. It matches monitor device IDs first and display coordinates second.
 The preview comes from the active project's `project.json`, a conventional preview filename or the selected still image.
 Only the selected paths, file metadata and extracted colours remain cached. This keeps animated wallpapers from causing icon flicker.
 The five-second poll pauses while the display is off or Smooth has stepped aside for a game. Results for an old screen layout are ignored.
-Wallpaper Engine colours override the Windows icon colours only for displays with a usable preview. The normal Windows accent and glass remain independent.
+Wallpaper Engine colours override the Windows icon colours only for displays with a usable preview. The optional interface theme takes the hue of the main bar display. The palette derives separate light and dark colours. `look.colors` stores only manual overrides, applied after the automatic palette. An explicit on-accent colour takes precedence over automatic contrast selection.
+
+`bar.panel_opacity` controls the compositor visuals behind the content of collapsed islands. Expanded panels return to full background opacity. `bar.icon_opacity` affects the app sprites and pinned tray icons independently of the background. Both settings range from zero to one and default to one. The UI shows the complementary percentage as transparency.
 
 ## Left out on purpose
 

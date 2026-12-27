@@ -13,6 +13,11 @@ pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
     let tone = match st.cfg.bar.icon_style {
         IconStyle::Original => None,
         IconStyle::Smooth => Some(Tone { dark: st.pal.dark, hue: None }),
+        IconStyle::Accent => {
+            // The separate icon slider owns the alpha, including when accent fills are transparent.
+            let ink = st.pal.accent.alpha(1.0);
+            Some(Tone { dark: st.pal.dark, hue: Some(if st.pal.dark { smooth_core::color::readable(ink) } else { ink }) })
+        }
         IconStyle::Wallpaper => {
             let engine = st.cfg.bar.wallpaper_engine.then(|| st.engine_accents.get(&monitor)).flatten();
             let hue = engine.or_else(|| st.icon_accents.get(&monitor)).copied().unwrap_or(Some(st.accent));
@@ -25,9 +30,9 @@ pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
                 None => bitmap,
                 Some(tone) => st.bar_icons.get(&bitmap, tone),
             },
-            1.0,
+            st.cfg.bar.icon_opacity,
         ),
-        None => Drawn::Letter(name.to_owned(), tone.map(|t| t.ramp()[1])),
+        None => Drawn::Letter(name.to_owned(), tone.map(|t| t.ramp()[1]), st.cfg.bar.icon_opacity),
     }
 }
 
@@ -194,6 +199,11 @@ mod tests {
         };
         assert!(Rc::ptr_eq(&get(&st, 1), &original));
         st.pal.accent = rgb(0x11ee11);
+        st.cfg.bar.icon_style = IconStyle::Accent;
+        let green = get(&st, 1);
+        assert!(green.bgra[17] > green.bgra[16] && green.bgra[17] > green.bgra[18]);
+        st.pal.accent = st.pal.accent.alpha(0.1);
+        assert!(Rc::ptr_eq(&get(&st, 1), &green));
         st.icon_accents.insert(1, Some(rgb(0xec5151)));
         st.icon_accents.insert(2, Some(rgb(0x5151ec)));
         st.icon_accents.insert(3, None);
@@ -223,6 +233,31 @@ mod tests {
         assert_eq!(get(&st, 1).w, 1);
         st.cfg.bar.icon_style = IconStyle::Original;
         assert!(Rc::ptr_eq(&get(&st, 1), &replacement));
+    }
+
+    #[test]
+    fn opacity_changes_the_sprite_without_repainting_its_source() {
+        let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: Lang::Ru, accent: None };
+        let mut st = State::new(Config::default(), look);
+        let original = example();
+        st.cfg.bar.icons.insert("app".into(), "custom.png".into());
+        st.icons.borrow_mut().insert("custom.png".into(), Some(original.clone()));
+        for style in IconStyle::ALL.iter().copied() {
+            st.cfg.bar.icon_style = style;
+            st.cfg.bar.icon_opacity = 1.0;
+            let full = app_icon(&st, 1, "app", "App");
+            let fallback = app_icon(&st, 1, "missing", "App");
+            let Drawn::Icon(ref source, 1.0) = full else { panic!("missing icon") };
+            for opacity in [0.0, 0.37] {
+                st.cfg.bar.icon_opacity = opacity;
+                let picture = app_icon(&st, 1, "app", "App");
+                let letter = app_icon(&st, 1, "missing", "App");
+                assert!(picture != full && letter != fallback);
+                assert!(matches!(picture, Drawn::Icon(pic, a) if Rc::ptr_eq(&pic, source) && a == opacity));
+                assert!(matches!(letter, Drawn::Letter(_, _, a) if a == opacity));
+            }
+        }
+        assert!(Rc::ptr_eq(&st.icon("custom.png").unwrap(), &original));
     }
 
     #[test]

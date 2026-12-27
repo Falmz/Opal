@@ -1,5 +1,5 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
-use crate::color::Color;
+use crate::color::{rgb, Color, Palette};
 use crate::feeds::Town;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ macro_rules! choice {
 }
 
 choice!(Edge { Bottom, Top });
-choice!(IconStyle { Original, Smooth, Wallpaper });
+choice!(IconStyle { Original, Smooth, Wallpaper, Accent });
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
@@ -186,6 +186,10 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// Colour the entire interface from the wallpaper, independently of the icon style.
+    pub wallpaper_engine: bool,
+    /// Only explicitly edited colours are stored so the other roles can keep following the theme.
+    pub colors: BTreeMap<String, String>,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -208,6 +212,8 @@ pub struct Bar {
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    pub icon_opacity: f32,
+    pub panel_opacity: f32,
     /// How app icons are drawn on the bar. Custom icon files are kept in `icons`.
     pub icon_style: IconStyle,
     /// In wallpaper mode, prefer Wallpaper Engine's preview on each screen when available.
@@ -336,6 +342,28 @@ impl Default for General {
         }
     }
 }
+impl Look {
+    /// A valid greyscale preview is distinct from an unavailable Wallpaper Engine project.
+    pub fn palette(&self, dark: bool, desktop: Color, engine: Option<Option<Color>>, windows: Option<u32>) -> Palette {
+        let mut palette = if self.wallpaper_engine {
+            let source = engine.unwrap_or(Some(desktop)).unwrap_or(rgb(0x909090));
+            Palette::wallpaper(dark, source, self.tint)
+        } else {
+            let accent = match self.accent.as_str() {
+                "windows" => windows.map(|c| crate::color::readable(rgb(c))),
+                s => Color::parse(s),
+            };
+            Palette::new(dark, accent.unwrap_or(desktop), self.tint)
+        };
+        for key in Palette::KEYS {
+            if let Some(color) = self.colors.get(key).and_then(|value| Color::parse_rgba(value)) {
+                palette.set(key, color);
+            }
+        }
+        palette
+    }
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self {
@@ -343,6 +371,8 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            wallpaper_engine: false,
+            colors: BTreeMap::new(),
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
@@ -363,6 +393,8 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
+            icon_opacity: 1.0,
+            panel_opacity: 1.0,
             icon_style: IconStyle::Original,
             wallpaper_engine: true,
             magnify: true,
@@ -423,6 +455,10 @@ impl Ai {
     }
 }
 impl Config {
+    pub fn needs_engine(&self) -> bool {
+        self.look.wallpaper_engine || (self.bar.icon_style == IconStyle::Wallpaper && self.bar.wallpaper_engine)
+    }
+
     /// Keep the original's order readable by versions that don't know the BatteryHub island.
     pub const FILE: &'static str = "config-batteryhub.toml";
 
@@ -489,6 +525,10 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        for opacity in [&mut self.bar.panel_opacity, &mut self.bar.icon_opacity] {
+            *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        }
+        self.look.colors.retain(|key, value| Palette::KEYS.contains(&key.as_str()) && Color::parse_rgba(value).is_some());
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -560,12 +600,52 @@ mod tests {
         assert_eq!(legacy.bar.icon_style, IconStyle::Original);
         assert_eq!(legacy.bar.icons["app"], "custom.png");
         assert_eq!(Config::parse(&format!("{old}icon_style = 'unknown'")), legacy);
-        for (name, style) in [("original", IconStyle::Original), ("smooth", IconStyle::Smooth), ("wallpaper", IconStyle::Wallpaper)] {
+        for (name, style) in [("original", IconStyle::Original), ("smooth", IconStyle::Smooth), ("wallpaper", IconStyle::Wallpaper), ("accent", IconStyle::Accent)] {
             let c = Config::parse(&format!("{old}icon_style = '{name}'"));
             assert_eq!(c.bar.icon_style, style);
             assert_eq!(c.bar.icons, legacy.bar.icons);
             assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         }
+    }
+
+    #[test]
+    fn old_profiles_keep_their_appearance_and_opacity_is_bounded() {
+        let old = Config::parse("[look]\naccent='#6d84fb'\n[bar]\nicon_style='smooth'");
+        assert_eq!((old.bar.panel_opacity, old.bar.icon_opacity), (1.0, 1.0));
+        assert!(!old.needs_engine());
+        assert_eq!(old.look.palette(true, rgb(0x00ff00), Some(Some(rgb(0xf02134))), None), Palette::new(true, rgb(0x6d84fb), old.look.tint));
+        let fixed = Config::parse("[bar]\npanel_opacity=-2.0\nicon_opacity=nan\n[look.colors]\naccent='broken'\ntext='#0ac8F3'\nunknown='#123456'");
+        assert_eq!((fixed.bar.panel_opacity, fixed.bar.icon_opacity), (0.0, 1.0));
+        assert_eq!(fixed.look.colors.len(), 1);
+        assert_eq!(fixed.look.palette(false, rgb(0x8422aa), None, None).text.hex(), "#0ac8f3");
+    }
+
+    #[test]
+    fn theme_and_icon_sources_are_independent_and_overrides_follow_the_role() {
+        let mut cfg = Config::parse(
+            "[look]\nwallpaper_engine=true\n[bar]\nwallpaper_engine=false\npanel_opacity=0.25\nicon_opacity=0.75\n[look.colors]\ntext='#FBC456CC'\naccent='#B9AE21'\non_accent='#445577'",
+        );
+        assert!(cfg.needs_engine());
+        assert_eq!(cfg.bar.icon_style, IconStyle::Original);
+        let desktop = rgb(0x2167c9);
+        let engine = rgb(0xef4d53);
+        for dark in [false, true] {
+            let first = cfg.look.palette(dark, desktop, Some(Some(engine)), None);
+            assert_eq!(first.text.hex_rgba(), "#FBC456CC");
+            assert_eq!(first.accent.hex(), "#b9ae21");
+            assert_eq!(first.on_accent.hex(), "#445577");
+            let fallback = cfg.look.palette(dark, desktop, None, None);
+            assert_eq!(first.tint, Palette::wallpaper(dark, engine, cfg.look.tint).tint);
+            assert_eq!(fallback.tint, Palette::wallpaper(dark, desktop, cfg.look.tint).tint);
+            assert_ne!(first.tint, fallback.tint);
+            assert_eq!(first.text, fallback.text);
+        }
+        assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+        cfg.look.wallpaper_engine = false;
+        cfg.bar.icon_style = IconStyle::Wallpaper;
+        assert!(!cfg.needs_engine());
+        cfg.bar.wallpaper_engine = true;
+        assert!(cfg.needs_engine());
     }
 
     #[test]

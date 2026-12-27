@@ -136,7 +136,7 @@ pub struct Sprite {
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
-    Letter(String, Option<Color>),
+    Letter(String, Option<Color>, f32),
     Dot(Color),
     /// The mark of Start.
     Mark,
@@ -145,7 +145,7 @@ impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
-            (Drawn::Letter(a, x), Drawn::Letter(b, y)) => a == b && x == y,
+            (Drawn::Letter(a, x, u), Drawn::Letter(b, y, v)) => a == b && x == y && u == v,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -359,15 +359,18 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Draw an app or file picture, or its first letter until it arrives.
     pub fn picture(&self, i: &IconRef, r: Rect) {
+        self.picture_with_opacity(i, r, 1.0);
+    }
+    pub fn picture_with_opacity(&self, i: &IconRef, r: Rect, opacity: f32) {
         // Out of sight there is no need to load anything either.
-        if !self.p.sees(r) {
+        if opacity <= 0.0 || !self.p.sees(r) {
             return;
         }
         match i {
-            IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
+            IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text.alpha(self.c.text.a * opacity)),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
-                Some(b) => self.p.image_fit(&b, r, 1.0),
-                None => letter(self.p, &self.c, &self.st.app_name(k), r),
+                Some(b) => self.p.image_fit(&b, r, opacity),
+                None => draw_letter(self.p, &self.c, &self.st.app_name(k), r, None, opacity),
             },
         }
     }
@@ -393,21 +396,34 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
+/// An island may grow into a panel using the very same piece of glass.
+/// The panel needs its usual background while it is open.
+pub fn panel_opacity(st: &State, what: &What) -> f32 {
+    match what {
+        What::Island(_) => st.cfg.bar.panel_opacity,
+        _ => 1.0,
+    }
+}
+
 pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
-    p.fill(r, r.h * 0.26, c.track);
+    draw_letter(p, c, name, r, None, 1.0);
+}
+
+fn draw_letter(p: &Painter, c: &Palette, name: &str, r: Rect, ink: Option<Color>, opacity: f32) {
+    let (base, text, size) = match ink {
+        Some(ink) => (ink.alpha(0.16), ink, 0.55),
+        None => (c.track, c.dim, 0.5),
+    };
+    p.fill(r, r.h * 0.26, base.alpha(base.a * opacity));
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
-    p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
+    p.text(&l, r, Ui::style(r.h * size, 600, text.alpha(text.a * opacity), Align::Center));
 }
 
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
+        Drawn::Icon(_, o) | Drawn::Letter(_, _, o) if *o <= 0.0 => {}
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
-        Drawn::Letter(n, None) => letter(p, c, n, r),
-        Drawn::Letter(n, Some(ink)) => {
-            p.fill(r, r.h * 0.26, ink.alpha(0.16));
-            let l: String = n.chars().next().unwrap_or('?').to_uppercase().collect();
-            p.text(&l, r, Ui::style(r.h * 0.55, 600, *ink, Align::Center));
-        }
+        Drawn::Letter(n, ink, o) => draw_letter(p, c, n, r, *ink, *o),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         // Four drops around a point.
         Drawn::Mark => {
@@ -441,4 +457,24 @@ pub fn bytes(n: u64) -> String {
         u
     };
     format!("{} {u}", if smooth_core::i18n::polish() || smooth_core::i18n::russian() { s.replace('.', ",") } else { s })
+}
+
+#[test]
+fn background_transparency_is_limited_to_resting_islands() {
+    use smooth_core::config::{Island, Lang};
+    use smooth_platform::util::SystemLook;
+
+    let look = SystemLook { dark: true, transparency: true, animations: true, h24: true, language: Lang::Ru, accent: None };
+    let mut st = State::new(Default::default(), look);
+    for opacity in [0.0, 0.4, 1.0] {
+        st.cfg.bar.panel_opacity = opacity;
+        st.cfg.bar.icon_opacity = 1.0 - opacity;
+        for &i in Island::ALL {
+            assert_eq!(panel_opacity(&st, &What::Island(i)), opacity);
+            assert_eq!(panel_opacity(&st, &What::Widget(i)), 1.0);
+        }
+        for panel in [What::Start, What::Home, What::Quick(Quick::Tray), What::Menu(Menu::Bar), What::Switcher, What::Settings(Page::Bar)] {
+            assert_eq!(panel_opacity(&st, &panel), 1.0);
+        }
+    }
 }

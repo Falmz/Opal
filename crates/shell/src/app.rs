@@ -10,7 +10,6 @@ use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, IconStyle, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -1089,12 +1088,17 @@ impl App {
                 }
             }
             Msg::Engine(revision, cache, accents) => {
-                if st.cfg.bar.icon_style == IconStyle::Wallpaper && st.cfg.bar.wallpaper_engine {
+                if st.cfg.needs_engine() {
                     self.engine = Some(cache);
                     let current = self.wallpaper_request == revision;
                     if current && accents != st.engine_accents {
+                        let recolor = st.cfg.look.wallpaper_engine && st.engine_accents.get(&st.main) != accents.get(&st.main);
                         st.engine_accents = accents;
                         self.dirty |= topic::ICONS;
+                        if recolor {
+                            self.look();
+                            self.restyle();
+                        }
                     }
                     self.after(Tick::Engine, if current { 5000 } else { 0 });
                 } else {
@@ -1143,11 +1147,6 @@ impl App {
             Theme::Light => false,
             Theme::Auto => sys.dark,
         };
-        let accent = match cfg.look.accent.as_str() {
-            "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
-            c => Color::parse(c),
-        };
-        let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
             style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
             speed: match cfg.look.speed {
@@ -1157,7 +1156,9 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        let engine = self.st.engine_accents.get(&self.st.main).copied();
+        self.st.pal = cfg.look.palette(dark, self.st.accent, engine, sys.accent);
+        self.st.sync_color();
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1182,13 +1183,13 @@ impl App {
         let count = if glass || icons { self.screens.len() } else { 1 };
         let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
         jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass, icons);
-        if icons && self.st.cfg.bar.wallpaper_engine {
+        if self.st.cfg.needs_engine() {
             self.after(Tick::Engine, 0);
         }
     }
 
     fn poll_engine(&mut self) {
-        if self.st.cfg.bar.icon_style != IconStyle::Wallpaper || !self.st.cfg.bar.wallpaper_engine {
+        if !self.st.cfg.needs_engine() {
             return;
         }
         if self.game || !self.visible {
@@ -1216,7 +1217,12 @@ impl App {
             crate::drop::accept(s.input);
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
-        self.st.main = self.st.monitor;
+        if self.st.main != self.st.monitor {
+            self.st.main = self.st.monitor;
+            if self.st.cfg.look.wallpaper_engine {
+                self.look();
+            }
+        }
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -2117,13 +2123,13 @@ impl App {
         if icon_style_changed {
             self.st.icon_accents.clear();
         }
-        if icon_style_changed || was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+        if was.needs_engine() != now.needs_engine() {
             self.cancel(Tick::Engine);
             self.st.engine_accents.clear();
             if self.engine.is_some() {
                 self.engine = Some(Box::default());
             }
-            if now.bar.icon_style == IconStyle::Wallpaper && now.bar.wallpaper_engine {
+            if now.needs_engine() {
                 self.after(Tick::Engine, 0);
             }
         }

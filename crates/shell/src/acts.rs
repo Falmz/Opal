@@ -362,6 +362,25 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::SelectColor(key) => {
+                self.set_field(None);
+                self.st.color_key = key;
+                self.st.sync_color();
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::ResetColor => {
+                self.set_field(None);
+                let key = self.st.color_key;
+                self.set(|cfg| {
+                    cfg.look.colors.remove(key);
+                });
+                self.st.sync_color();
+            }
+            Act::ResetPalette => {
+                self.set_field(None);
+                self.set(|cfg| cfg.look.colors.clear());
+                self.st.sync_color();
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -584,7 +603,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Hex => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -594,6 +613,15 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Hex => {
+                if t != self.st.selected_color().hex_rgba() {
+                    if let Some(color) = smooth_core::color::Color::parse_rgba(&t) {
+                        self.apply_color(color);
+                    } else {
+                        self.say(tr("Invalid colour"), tr("Use #RRGGBB or #RRGGBBAA"));
+                    }
+                }
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
@@ -601,6 +629,13 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    pub fn apply_color(&mut self, color: smooth_core::color::Color) {
+        let key = self.st.color_key;
+        self.set(|cfg| {
+            cfg.look.colors.insert(key.into(), color.hex_rgba());
+        });
     }
 
     /// The colour under the pointer, and the click that takes it.

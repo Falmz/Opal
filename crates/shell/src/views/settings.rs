@@ -1,4 +1,5 @@
 //! Settings. Each page is a list of rows; every change applies at once.
+mod colors;
 use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
@@ -21,6 +22,7 @@ fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
+        Page::Colors => ('\u{E790}', tr("Colours")),
         Page::Bar => (g::APPS, tr("Bar")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
@@ -47,6 +49,11 @@ pub fn draw(ui: &mut Ui, p: Page) {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
+        // Keep a route to the reset button if the user has made their text invisible.
+        let safe = x == Page::Colors && (c.text.a < 0.4 || c.text.contrast(c.tint.0) < 1.8);
+        if safe {
+            ui.p.fill(r, 12.0, smooth_core::color::rgb(0x353942));
+        }
         if on {
             ui.out.ring = Some((r, 12.0));
         }
@@ -54,7 +61,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         let mut q = r.inset(11.0, 0.0);
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
-        ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
+        ui.text(name, q, 13.0, if on { 600 } else { 400 }, if safe { smooth_core::color::Color::WHITE } else { c.text });
         if x == Page::About && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
         }
@@ -214,7 +221,10 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
-            accent(l);
+            if !cfg.look.wallpaper_engine {
+                accent(l);
+            }
+            l.button(tr("Interface colours"), tr("Wallpaper Engine and custom colours"), tr("Colours"), Act::Open(What::Settings(Page::Colors)));
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -225,7 +235,11 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
+        Page::Colors => colors::editor(l),
         Page::Bar => {
+            l.section(tr("Transparency"));
+            transparency(l, tr("Panel transparency"), cfg.bar.panel_opacity, Slide::PanelTransparency);
+            transparency(l, tr("Icon transparency"), cfg.bar.icon_opacity, Slide::IconTransparency);
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -266,8 +280,9 @@ fn rows(l: &mut List, p: Page) {
                     IconStyle::Original => tr("Keep the original shapes and colours"),
                     IconStyle::Smooth => tr("Embossed icons match the light or dark theme"),
                     IconStyle::Wallpaper => tr("Icon colours follow the wallpaper"),
+                    IconStyle::Accent => tr("Uses the accent from Colours"),
                 },
-                picks!(cfg.bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper),
+                picks!(cfg.bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper, tr("Accent colour") => IconStyle::Accent),
             );
             if cfg.bar.icon_style == IconStyle::Wallpaper {
                 let active = cfg.bar.wallpaper_engine && st.engine_accents.contains_key(&l.ui.ctx.monitor);
@@ -523,9 +538,17 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+fn transparency(l: &mut List, label: &str, opacity: f32, slide: Slide) {
+    let value = 1.0 - opacity;
+    if let Some(q) = l.row(label, "", 278.0) {
+        l.ui.slider(rect(q.right() - 274.0, q.cy() - 15.0, 216.0, 30.0), value, None, label, slide);
+        l.ui.right(&format!("{:.0}%", value * 100.0), q, 13.0, 600, l.ui.c.text);
+    }
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
-    let cur = st.cfg.look.accent.clone();
+    let cur = st.cfg.look.colors.get("accent").and_then(|s| smooth_core::color::Color::parse_rgba(s)).map(|c| c.hex()).unwrap_or_else(|| st.cfg.look.accent.clone());
     let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
     let c = l.ui.c;
     let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
@@ -553,7 +576,16 @@ fn accent(l: &mut List) {
             "windows" => tr("As in Windows"),
             _ => hex,
         };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(
+            r,
+            name,
+            13.0,
+            Act::Set(Rc::new(move |c| {
+                c.look.colors.remove("accent");
+                c.look.accent = v.clone();
+            })),
+        )
+        .role = Role::Radio(*hex == cur);
     }
 }
 

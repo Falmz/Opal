@@ -75,6 +75,7 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
+    Colors,
     Bar,
     Home,
     Search,
@@ -86,7 +87,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Colors, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +112,7 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    Hex,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -123,6 +125,9 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    PanelTransparency,
+    IconTransparency,
+    Channel(usize),
     IconSize,
 }
 
@@ -213,6 +218,9 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    SelectColor(&'static str),
+    ResetColor,
+    ResetPalette,
     Autostart(bool),
     ClaudeSetup,
     /// Ask for a new version now.
@@ -340,6 +348,7 @@ pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
+    pub color_key: &'static str,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
@@ -440,6 +449,7 @@ impl State {
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
+            color_key: "accent",
             cfg,
             look,
             accent,
@@ -535,6 +545,15 @@ impl State {
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
+    }
+    pub fn selected_color(&self) -> Color {
+        self.pal.get(self.color_key).unwrap_or(self.pal.accent)
+    }
+
+    pub fn sync_color(&mut self) {
+        if self.field != Some(Field::Hex) {
+            self.drafts.insert(Field::Hex, TextBox::new(&self.selected_color().hex_rgba()));
+        }
     }
     /// Which of the listed clips to begin with: the one copied last. Those kept for good stand above
     /// it. In a search the best is always the first.

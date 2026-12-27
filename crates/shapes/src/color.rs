@@ -70,6 +70,19 @@ impl Color {
         let h = s.trim().trim_start_matches('#');
         (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().map(rgb)
     }
+    /// Settings use CSS channel order, with opacity last. Six digits imply an opaque colour.
+    pub fn parse_rgba(s: &str) -> Option<Color> {
+        let h = s.trim().strip_prefix('#')?;
+        if !matches!(h.len(), 6 | 8) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = u32::from_str_radix(h, 16).ok()?;
+        Some(if h.len() == 6 { rgb(value) } else { rgb(value >> 8).alpha((value & 255) as f32 / 255.0) })
+    }
+    pub fn hex_rgba(self) -> String {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02X}{:02X}{:02X}{:02X}", byte(self.r), byte(self.g), byte(self.b), byte(self.a))
+    }
 }
 
 /// The hue covering the most of an image, weighted towards colours that read as colours.
@@ -145,7 +158,103 @@ pub struct Palette {
     pub bad: Color,
 }
 
+// Keep the order, labels and accessors of the editable colours in one place.
+macro_rules! palette_fields {
+    ($($key:literal => $field:ident $(.$index:tt)?),+ $(,)?) => {
+        /// Apply overrides in this order so an explicit foreground takes precedence over its automatic value.
+        pub const KEYS: [&'static str; 18] = [$($key),+];
+
+        pub fn get(&self, key: &str) -> Option<Color> {
+            match key {
+                $($key => Some(self.$field$(.$index)?),)+
+                _ => None,
+            }
+        }
+        pub fn set(&mut self, key: &str, color: Color) {
+            match key {
+                $($key => self.$field$(.$index)? = color,)+
+                _ => return,
+            }
+            if key == "accent" {
+                self.on_accent = if color.contrast(Color::BLACK) >= color.contrast(Color::WHITE) { Color::BLACK } else { Color::WHITE };
+            }
+        }
+    };
+}
+
 impl Palette {
+    palette_fields! {
+        "text" => text,
+        "dim" => dim,
+        "faint" => faint,
+        "card" => card,
+        "track" => track,
+        "well" => well,
+        "raised" => raised,
+        "glow" => glow,
+        "line" => line,
+        "accent" => accent,
+        "on_accent" => on_accent,
+        "tint_top" => tint.0,
+        "tint_bottom" => tint.1,
+        "solid" => solid,
+        "rim" => rim,
+        "good" => good,
+        "warn" => warn,
+        "bad" => bad,
+    }
+
+    /// Give the glass, controls and text a common hue. Keep status colours and the
+    /// user's choice of opacity, including the extra body of the light glass.
+    pub fn wallpaper(dark: bool, accent: Color, strength: f32) -> Self {
+        let mut p = Self::new(dark, accent, strength);
+        let (h, s, l) = accent.hsl();
+        // HSL saturation alone can be high for nearly black or white pixels.
+        // Fade the whole family to neutral when there is too little colour to identify a hue.
+        let chroma = s * (1.0 - (2.0 * l - 1.0).abs());
+        let amount = (s * 1.35).min(1.0) * (chroma / 0.18).min(1.0);
+        let tone = |saturation, lightness| Color::from_hsl(h, saturation * amount, lightness);
+        let (top, bottom) = (p.tint.0.a, p.tint.1.a);
+        if dark {
+            p.tint = (tone(0.54, 0.137).alpha(top), tone(0.58, 0.067).alpha(bottom));
+            p.solid = tone(0.50, 0.103);
+            p.rim = tone(0.72, 0.84).alpha(0.27);
+            p.text = tone(0.63, 0.966);
+            p.dim = tone(0.36, 0.825);
+            p.faint = tone(0.28, 0.677);
+            p.card = tone(0.62, 0.67).alpha(0.10);
+            p.track = tone(0.69, 0.68).alpha(0.19);
+            p.well = tone(0.55, 0.032).alpha(0.40);
+            p.raised = tone(0.71, 0.78).alpha(0.23);
+            p.glow = tone(0.67, 0.75).alpha(0.12);
+            p.line = tone(0.58, 0.82).alpha(0.15);
+        } else {
+            p.tint = (tone(0.60, 0.966).alpha(top), tone(0.66, 0.90).alpha(bottom));
+            p.solid = tone(0.58, 0.945);
+            p.rim = tone(0.72, 0.989).alpha(0.82);
+            p.text = tone(0.57, 0.10);
+            p.dim = tone(0.42, 0.23);
+            p.faint = tone(0.27, 0.33);
+            p.card = tone(0.86, 0.975).alpha(0.62);
+            p.track = tone(0.60, 0.39).alpha(0.145);
+            p.well = tone(0.60, 0.27).alpha(0.11);
+            p.raised = tone(0.70, 0.982).alpha(0.94);
+            p.glow = tone(0.70, 0.43).alpha(0.085);
+            p.line = tone(0.60, 0.27).alpha(0.16);
+        }
+        // Accent text has to stand out even on the lightest dark card or the darkest light glass.
+        let backdrop = if dark { p.tint.0.mix(p.card, p.card.a) } else { p.tint.1 };
+        let mut highlight = tone(0.85, if dark { 0.625 } else { 0.38 });
+        for _ in 0..16 {
+            if highlight.contrast(backdrop) >= 4.5 {
+                break;
+            }
+            highlight = highlight.mix(if dark { Color::WHITE } else { Color::BLACK }, 0.06);
+        }
+        p.set("accent", highlight);
+        p
+    }
+
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -208,6 +317,84 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rgba_preserves_all_opacity_values_and_keeps_rgb_compatible() {
+        assert_eq!(Color::parse_rgba(" #04AdFe "), Some(rgb(0x04adfe)));
+        assert_eq!(rgb(0x04adfe).alpha(0.5).hex_rgba(), "#04ADFE80");
+        for alpha in 0..=255 {
+            let c = rgb(0x04adfe).alpha(alpha as f32 / 255.0);
+            assert_eq!(Color::parse_rgba(&c.hex_rgba()), Some(c));
+        }
+        for bad in ["", "#123", "001122FF", "##001122", "#+01122", "#1234567", "#001122GG", "#FF00😄"] {
+            assert_eq!(Color::parse_rgba(bad), None);
+        }
+        assert_eq!(Color::parse("04AdFe"), Some(rgb(0x04adfe)));
+        assert_eq!(Color::parse("#04ADFE80"), None);
+        assert_eq!(rgb(0x04adfe).alpha(0.5).hex(), "#04adfe");
+    }
+
+    #[test]
+    fn overrides_are_independent_and_explicit_accent_text_wins() {
+        let mut p = Palette::new(true, rgb(0x4156af), 0.62);
+        let value = |i: usize| rgb(0x113344 + i as u32).alpha(0.375);
+        for (i, key) in Palette::KEYS.into_iter().enumerate() {
+            p.set(key, value(i));
+        }
+        for (i, key) in Palette::KEYS.into_iter().enumerate() {
+            assert_eq!(p.get(key), Some(value(i)), "{key}");
+        }
+        let saved = p;
+        p.set("unknown", Color::WHITE);
+        assert_eq!(p, saved);
+        assert_eq!(p.get("unknown"), None);
+        p.set("accent", Color::WHITE);
+        assert_eq!(p.on_accent, Color::BLACK);
+        p.set("accent", Color::BLACK);
+        assert_eq!(p.on_accent, Color::WHITE);
+    }
+
+    #[test]
+    fn wallpaper_neutrals_have_no_hue_and_keep_status_colours_and_opacity() {
+        for dark in [true, false] {
+            for grey in [Color::BLACK, rgb(0x888888), Color::WHITE] {
+                for strength in [0.0, 0.62, 1.0] {
+                    let p = Palette::wallpaper(dark, grey, strength);
+                    let base = Palette::new(dark, grey, strength);
+                    assert_eq!((p.good, p.warn, p.bad), (base.good, base.warn, base.bad));
+                    assert_eq!((p.tint.0.a, p.tint.1.a), (base.tint.0.a, base.tint.1.a));
+                    for key in Palette::KEYS {
+                        if !matches!(key, "good" | "warn" | "bad") {
+                            let c = p.get(key).unwrap();
+                            assert_eq!((c.r, c.g), (c.g, c.b), "{key}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wallpaper_contrast_on_glass_cards_and_controls() {
+        let over = |fg: Color, bg: Color| bg.mix(fg, fg.a);
+        for dark in [true, false] {
+            for h in (0..360).step_by(5) {
+                for saturation in [0.0, 0.4, 1.0] {
+                    let p = Palette::wallpaper(dark, Color::from_hsl(h as f32, saturation, 0.5), 0.62);
+                    assert!(p.on_accent.contrast(p.accent) >= 4.5);
+                    for base in [p.solid, p.tint.0, p.tint.1] {
+                        let card = over(p.card, base);
+                        let well = over(p.well, card);
+                        assert!(p.accent.contrast(base) >= 4.5 && p.accent.contrast(card) >= 4.5, "hue {h}, dark {dark}");
+                        for surface in [base, card, over(p.track, card), well, over(p.raised, well)] {
+                            assert!(p.text.contrast(surface) >= 4.5 && p.dim.contrast(surface) >= 4.5, "hue {h}, dark {dark}");
+                        }
+                        assert!(p.faint.contrast(well) >= 4.5);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

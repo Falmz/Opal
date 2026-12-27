@@ -17,13 +17,17 @@ Click the island for all devices and **Refresh**. Move it by dragging, or switch
 Для русского интерфейса откройте **Settings → General → Language → Русский**. Язык Smooth и BatteryHub меняется сразу.
 На русскоязычной Windows достаточно оставить **Авто**.
 
+В **Настройки → Цвета** можно подобрать палитру всего интерфейса по Wallpaper Engine или задать отдельно 18 цветов с помощью ползунков RGBA и HEX. В начале раздела **Панель** независимо регулируется прозрачность фона и значков.
+
+<p align="center"><img src="docs/images/colors-ru.png" width="720" alt="Ручная настройка цветов Smooth, включая фон стекла, текст, кнопки и акцент"></p>
+
 В **Настройки → Панель → Приложения → Стиль значков** выберите оформление панели. Вариант «Обои» учитывает фон каждого монитора. Цвета ярлыков Windows сохраняются.
 
 Для живых обоев выберите **Обои → Учитывать Wallpaper Engine**. Smooth берёт оттенок из локального превью текущего проекта и меняет его при смене обоев. Если превью недоступно, используется фон Windows.
 
-| Исходные | Smooth | Обои |
-|---|---|---|
-| ![Значки программ](docs/images/icons-original.png) | ![Значки в стиле Smooth](docs/images/icons-smooth.png) | ![Значки в тёплых тонах](docs/images/icons-wallpaper.png) |
+| Исходные | Smooth | Обои | Акцент |
+|---|---|---|---|
+| ![Значки программ](docs/images/icons-original.png) | ![Значки в стиле Smooth](docs/images/icons-smooth.png) | ![Значки в тёплых тонах](docs/images/icons-wallpaper.png) | ![Значки в цвет акцента](docs/images/icons-accent.png) |
 
 В **Настройки → О программе** можно управлять автоматической установкой обновлений. Если версия 0.6.0 пишет «GitHub не отвечает», [скачайте EXE](https://github.com/Falmz/smooth/releases/latest/download/smooth.exe), выйдите из Smooth, замените файл и запустите его. [Подробная инструкция](docs/BatteryHub.ru.md).
 
@@ -155,7 +159,9 @@ to keep the original installation. Set `SMOOTH_HOME` to a separate folder to iso
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Taskbar icons** can keep their original colours, follow the light or dark Smooth theme, or follow each monitor's wallpaper.
+**Colours** can follow the primary Wallpaper Engine preview across the entire interface. Under *Settings → Colours*, override any of 18 palette entries with RGBA sliders or a hex value. Manual choices persist as wallpapers change. *Settings → Bar* has separate controls for panel and icon transparency.
+
+**Taskbar icons** can keep their original colours, follow the light or dark Smooth theme, use your accent or follow each monitor's wallpaper.
 Choose a style and see a live preview under *Settings → Bar → Apps → Icon style*.
 In Wallpaper mode, *Use Wallpaper Engine* follows the active project's local preview on each display, falling back to the Windows wallpaper.
 The tint stays stable throughout a video or animation. Smooth does not capture your screen.

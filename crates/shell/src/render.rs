@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper] [engine] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper|accent] [engine] [engine-theme] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -51,16 +51,31 @@ pub fn run(args: &[String]) -> Result<()> {
         let style = match val("icons") {
             Some("wallpaper") => IconStyle::Wallpaper,
             Some("smooth") => IconStyle::Smooth,
+            Some("accent") => IconStyle::Accent,
             _ => IconStyle::Original,
         };
         st.cfg.bar.icon_style = style;
-        if style == IconStyle::Wallpaper && has("engine") {
+        let opacity = |key| val(key).and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+        st.cfg.bar.icon_opacity = opacity("icon-opacity");
+        st.cfg.bar.panel_opacity = opacity("panel-opacity");
+        st.cfg.look.wallpaper_engine = has("engine-theme");
+        if style == IconStyle::Wallpaper && has("engine") || st.cfg.look.wallpaper_engine {
             let screens = os::util::monitors();
             let mut colours = crate::wallpaper_engine::Sampler::default().sample(0, &screens);
             if let Some(hue) = screens.iter().find(|m| m.primary).and_then(|m| colours.remove(&m.id)) {
                 st.engine_accents.insert(1, hue);
             }
         }
+        for key in Palette::KEYS {
+            if let Some(col) = val(key).and_then(Color::parse_rgba).filter(|_| key != "accent" || has("custom")) {
+                st.cfg.look.colors.insert(key.into(), col.hex_rgba());
+            }
+        }
+        st.main = 1;
+        if st.cfg.look.wallpaper_engine || !st.cfg.look.colors.is_empty() {
+            st.pal = st.cfg.look.palette(!has("light"), st.accent, st.engine_accents.get(&1).copied(), st.look.accent);
+        }
+        st.sync_color();
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "ru" | "en") && !a.contains('=')).collect();
@@ -452,13 +467,14 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, opacity: f32) {
+    let fade = |c: Color| c.alpha(c.a * opacity);
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, fade(Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 })));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    p.fill_gradient(r, radius, &[(0.0, fade(st.pal.tint.0)), (1.0, fade(st.pal.tint.1))], false);
+    p.stroke(r, radius, 1.0, fade(st.pal.rim));
 }
 
 /// One view the way the compositor would show it.
@@ -534,13 +550,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, bottom: bool) -> 
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, st, r, views::radius(&what, r.h), panel_opacity(st, &what));
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, r, views::radius(x, r.h), panel_opacity(st, x));
                 view_at(p, st, ctx, x, r, bottom);
             }
         }

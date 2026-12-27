@@ -541,6 +541,17 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::PanelTransparency => self.set(|c| c.bar.panel_opacity = (100.0 - (100.0 * v).round()) / 100.0),
+            Slide::IconTransparency => self.set(|c| c.bar.icon_opacity = (100.0 - (100.0 * v).round()) / 100.0),
+            Slide::Channel(channel) => {
+                self.set_field(None);
+                let mut color = self.st.selected_color();
+                let mut channels = [&mut color.r, &mut color.g, &mut color.b, &mut color.a];
+                if let Some(value) = channels.get_mut(*channel) {
+                    **value = v.clamp(0.0, 1.0);
+                    self.apply_color(color);
+                }
+            }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -645,8 +656,12 @@ impl App {
         if self.st.field == f {
             return;
         }
+        let was_hex = self.st.field == Some(Field::Hex);
         self.commit_field();
         self.st.field = f;
+        if was_hex {
+            self.st.sync_color();
+        }
         if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }
