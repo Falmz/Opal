@@ -10,7 +10,7 @@
   <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/Opal.exe">Download Opal.exe for Windows 11 x64</a></strong> ·
   <a href="https://github.com/Falmz/smooth/releases/latest">Latest release and ZIP</a> ·
   <a href="CHANGELOG.md">Release notes</a>
-  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Watch Opal in action</a> (30 seconds, silent)
+  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Download the Opal demo</a> (MP4, 10 MB, 30 seconds, silent)
 </p>
 
 Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) readings next to your open apps. Everything runs from one EXE. Match the bar, menus and icons to your wallpaper or choose your own colours.

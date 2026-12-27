@@ -10,7 +10,7 @@
   <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/Opal.exe">Скачать Opal.exe для Windows 11 x64</a></strong> ·
   <a href="https://github.com/Falmz/smooth/releases/latest">Релиз и ZIP-архив</a> ·
   <a href="CHANGELOG.md">Что нового</a>
-  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Посмотреть Opal в действии</a> (30 секунд, без звука)
+  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Скачать видео об Opal</a> (MP4, 10 МБ, 30 секунд, без звука)
 </p>
 
 Opal — форк [Smooth](https://github.com/fursonek/smooth). Показания [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) видны рядом с открытыми приложениями. Всё работает из одного EXE. Цвета панели, меню и значков можно подобрать под обои или настроить вручную.
