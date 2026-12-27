@@ -356,6 +356,24 @@ fn copy(st: &mut State) {
     }
 }
 
+/// Film exports may run on a Windows image without the demo's Store apps.
+/// Prefer the registered icon, then try a desktop app in the same category.
+fn layer_icon(id: &str) -> Option<Rc<Bitmap>> {
+    let image = crate::icons::load(id).or_else(|| {
+        let (root, path) = match id {
+            "Microsoft.Paint_8wekyb3d8bbwe!App" => ("SystemRoot", r"System32\mspaint.exe"),
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App" => ("SystemRoot", r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+            "MSEdge" => ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+            _ => return None,
+        };
+        let file = std::path::PathBuf::from(std::env::var_os(root)?).join(path);
+        // Classic Paint can put a tiny icon in a bordered 256 px canvas.
+        let size = if path.ends_with("mspaint.exe") { 48 } else { 256 };
+        os::apps::icon(file.to_str()?, size)
+    })?;
+    Some(Bitmap::new(image.w, image.h, image.bgra))
+}
+
 /// The parts of views, each in a file of its own and without the glass, for putting them together elsewhere.
 /// `layers.json` says where everything goes. A view can have a value: `pill-volume:0.4`, `search:timer 10`.
 fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::HashMap<String, Option<Rc<Bitmap>>>, dir: &std::path::Path, names: &[&String], scale: f32) -> Result<()> {
@@ -419,7 +437,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 })?;
                 os::image::save_png(&dir.join(file("")), &Pixels { w, h, bgra })?;
                 for k in st.wanted.borrow_mut().drain() {
-                    icons.entry(k.clone()).or_insert_with(|| crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                    icons.entry(k.clone()).or_insert_with(|| layer_icon(&k));
                 }
             }
             let mut sprites = vec![];

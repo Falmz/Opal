@@ -1,6 +1,6 @@
 <p align="center"><a href="README.md" lang="ru">Русский</a> · <strong>English</strong></p>
 
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The taskbar over three wallpapers, with music, a notification and volume in the centre"></p>
+<p align="center"><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4"><img src="docs/images/banner.webp" width="100%" alt="The Opal taskbar over three wallpapers, with music, a notification and volume in the centre"></a></p>
 
 <h1 align="center">Opal</h1>
 
@@ -10,11 +10,12 @@
   <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/Opal.exe">Download Opal.exe for Windows 11 x64</a></strong> ·
   <a href="https://github.com/Falmz/smooth/releases/latest">Latest release and ZIP</a> ·
   <a href="CHANGELOG.md">Release notes</a>
+  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Watch Opal in action</a> (30 seconds, silent)
 </p>
 
 Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) readings next to your open apps. Everything runs from one EXE. Match the bar, menus and icons to your wallpaper or choose your own colours.
 
-> **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`. Some screenshots show the previous name.
+> **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`.
 
 [Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
 
@@ -60,7 +61,7 @@ To check your devices without starting another bar, run this PowerShell command 
 
 | Original | Opal | Wallpaper | Accent colour |
 |:---:|:---:|:---:|:---:|
-| ![Original app colours](docs/images/icons-original.png) | ![Monochrome icons](docs/images/icons-smooth.png) | ![Warm wallpaper tint](docs/images/icons-wallpaper.png) | ![Teal accent](docs/images/icons-accent.png) |
+| ![Original app colours](docs/images/icons-original.png) | ![Monochrome icons](docs/images/icons-opal.png) | ![Warm wallpaper tint](docs/images/icons-wallpaper.png) | ![Teal accent](docs/images/icons-accent.png) |
 | Default app colours | Match the light or dark theme | A separate tint for each display | The accent you chose in Colours |
 
 For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. This switch works independently of the interface palette. Opal uses the project’s local preview, so the tint changes when you switch wallpapers and stays steady during animation. If the preview is unavailable, Opal uses the Windows wallpaper. Windows shortcuts keep their original icons.

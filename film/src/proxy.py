@@ -30,10 +30,14 @@ p = subprocess.Popen(
         *(['-ss', str(n0 / 60), '-i', au[0], '-map', '0:v', '-map', '1:a', '-c:a', 'aac', '-b:a', '192k'] if au else []),
         '-c:v',
         'libx264',
+        '-threads',
+        '2',
         '-preset',
         'veryfast',
         '-crf',
         '17',
+        '-movflags',
+        '+faststart',
         '-pix_fmt',
         'yuv420p',
         *tg,
@@ -44,8 +48,9 @@ p = subprocess.Popen(
     stdin=subprocess.PIPE,
 )
 t0 = time.time()
-for n in range(n0, n1):
-    p.stdin.write(frame(s, n, sub=sub))
-p.stdin.close()
-p.wait()
+with p:
+    for n in range(n0, n1):
+        p.stdin.write(frame(s, n, sub=sub))
+if p.returncode:
+    raise SystemExit(p.returncode)
 print('%d frames, %.1f per second' % (n1 - n0, (n1 - n0) / (time.time() - t0)))

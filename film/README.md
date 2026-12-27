@@ -1,19 +1,30 @@
-# The film
+# Opal · Film and banner
 
-Half a minute about Smooth, and a short silent loop for the top of a page. Everything you see is drawn by code:
-the program paints its own views (`smooth --render layers`), and `src/stage.py` puts them on glass.
+[Watch the 30-second Opal film](https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4) or [view the looping banner](../docs/images/banner.webp). Both previews are silent.
+
+Opal paints its own views with `Opal.exe --render layers`. The scene renderer in `src/stage.py` places them on glass.
 
 ## Building it
 
-You need Git Bash, Python with `numpy scipy pillow moderngl soundfile playwright`, ffmpeg, Edge and a graphics card.
-Save the music as `film/audio/kv-pool.mp3`, then:
+On Windows, install Git Bash, Python with `numpy scipy pillow moderngl playwright`, FFmpeg with libx264 and libwebp_anim, and Chrome. The renderer uses OpenGL 4.3. Set `FILM_BROWSER=msedge` to use Edge. Run these commands in Git Bash from the repository root to regenerate the two silent previews.
+
+```sh
+cargo build --release --locked -p smooth-shell
+sh film/build.sh --web
+```
+
+Set `OPAL_EXE` to use an existing Opal binary. The default is `target/release/Opal.exe`.
+
+### Optional full export
+
+The original soundtrack workflow also requires `soundfile` and a local, licensed `film/audio/kv-pool.mp3`.
 
 ```sh
 cargo build --release
 sh film/build.sh
 ```
 
-The result is in `film/out`, and the loop also becomes `docs/images/banner.webp`. A look at a part of it takes seconds:
+The full exports are `film/out/opal-hd.mp4` and `film/out/opal-4k.mp4`. To preview individual shots or a sequence, run the following commands.
 
 ```sh
 python film/src/still.py a.png 960 2 1.0 b4.2 b17        # single frames; b4.2 is the beat 4.2
@@ -33,7 +44,7 @@ python film/src/proxy.py a.mp4 1280 6 b16 b28 film/audio/master.wav
 The views are the real ones with made-up data. The camera, the light, the colour that spreads in a ring and the way the islands
 pour out of the pill are the film's. The windows, their owners and the messages do not exist.
 
-## Music
+## Music credits for the optional full export
 
 "Pool" by KV | https://www.youtube.com/c/KVmusicprod
 Royalty Free Music by https://www.free-stock-music.com/kv-pool.html

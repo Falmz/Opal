@@ -1,9 +1,11 @@
 #!/bin/sh
 # Builds the film from nothing. Run it in the root of the repository, in Git Bash.
 set -e
-smooth=./target/release/smooth.exe
+opal="${OPAL_EXE:-./target/release/Opal.exe}"
+mode="${1:-full}"
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 mkdir -p film/art film/audio film/layers film/out
-[ -f film/audio/kv-pool.mp3 ] || { echo "The music is missing: see film/README.md"; exit 1; }
+[ "$mode" = --web ] || [ -f film/audio/kv-pool.mp3 ] || { echo "The music is missing: see film/README.md"; exit 1; }
 
 python film/src/art.py
 python film/src/walls.py
@@ -13,7 +15,7 @@ root="$(pwd -W)/film"
 layers() {
     name=$1
     shift
-    "$smooth" --render layers "$root/layers/$name" "cover=$root/art/cover.png" "face=$root/art/face.png" "icon=$root/art/notes.png" "$@"
+    "$opal" --render layers "$root/layers/$name" "cover=$root/art/cover.png" "face=$root/art/face.png" "icon=$root/art/notes.png" "$@"
 }
 volume=$(for i in $(seq 30 3 72); do printf 'pill-volume:0.%d ' "$i"; done)
 layers violet accent=#8b7bff scale=4 bar home start \
@@ -27,14 +29,23 @@ layers banner-violet accent=#8b7bff scale=8 bar pill-music pill-toast $volume
 layers banner-coral accent=#ff7d5c scale=8 bar pill-music pill-toast $volume
 layers banner-mint accent=#2fd0b0 scale=8 bar pill-music pill-toast $volume
 
-python film/src/music.py
-python film/src/sound.py
-python film/src/banner.py film/out/banner.mp4
+# The repository preview uses the same scenes as the full film, without a soundtrack.
+if [ "$mode" = --web ]; then
+    python film/src/banner.py film/out/banner.mp4 3
+else
+    python film/src/music.py
+    python film/src/sound.py
+    python film/src/banner.py film/out/banner.mp4
+fi
 ffmpeg -y -v error -i film/out/banner.mp4 -vf "fps=30,scale=1280:360:flags=lanczos" \
     -c:v libwebp_anim -quality 90 -compression_level 5 -preset picture -loop 0 docs/images/banner.webp
+if [ "$mode" = --web ]; then
+    python film/src/proxy.py docs/images/opal.mp4 1280 2 0 29.7
+    exit 0
+fi
 for i in 0 1 2; do python film/src/final.py $i 3 film/out; done
 for size in 4k hd; do
     printf "file '%s_%d.mp4'\n" $size 0 $size 1 $size 2 > film/out/$size.txt
     ffmpeg -y -v error -f concat -i film/out/$size.txt -i film/audio/master.wav \
-        -map 0:v -map 1:a -c:v copy -c:a aac -b:a 320k -movflags +faststart -t 29.7 film/out/smooth-$size.mp4
+        -map 0:v -map 1:a -c:v copy -c:a aac -b:a 320k -movflags +faststart -t 29.7 film/out/opal-$size.mp4
 done

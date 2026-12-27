@@ -1,6 +1,6 @@
 <p align="center"><strong>Русский</strong> · <a href="README.en.md" lang="en">English</a></p>
 
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="Панель на трёх фонах. В центре видны плеер, уведомление и громкость"></p>
+<p align="center"><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4"><img src="docs/images/banner.webp" width="100%" alt="Панель Opal на трёх фонах. В центре видны плеер, уведомление и громкость"></a></p>
 
 <h1 align="center">Opal</h1>
 
@@ -10,11 +10,12 @@
   <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/Opal.exe">Скачать Opal.exe для Windows 11 x64</a></strong> ·
   <a href="https://github.com/Falmz/smooth/releases/latest">Релиз и ZIP-архив</a> ·
   <a href="CHANGELOG.md">Что нового</a>
+  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Посмотреть Opal в действии</a> (30 секунд, без звука)
 </p>
 
 Opal — форк [Smooth](https://github.com/fursonek/smooth). Показания [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) видны рядом с открытыми приложениями. Всё работает из одного EXE. Цвета панели, меню и значков можно подобрать под обои или настроить вручную.
 
-> **Opal** — новое название Smooth + BatteryHub. В Smooth 0.7.2 откройте **Настройки → О программе → Проверить обновления → Что нового → Обновить**. После обновления прежнее имя файла сохранится. Для новой установки нужен только `Opal.exe`. На некоторых снимках экрана осталось прежнее название.
+> **Opal** — новое название Smooth + BatteryHub. В Smooth 0.7.2 откройте **Настройки → О программе → Проверить обновления → Что нового → Обновить**. После обновления прежнее имя файла сохранится. Для новой установки нужен только `Opal.exe`.
 
 [Первый запуск](#getting-it) · [BatteryHub](#batteryhub) · [Цвета и значки](#colours-and-icons) · [Обновления](#updates) · [Сочетания клавиш](#shortcuts) · [Сборка](#build)
 
@@ -64,7 +65,7 @@ Opal — форк [Smooth](https://github.com/fursonek/smooth). Показани
 
 | Исходные | Opal | Обои | Акцент |
 |:---:|:---:|:---:|:---:|
-| ![Цвета приложений](docs/images/icons-original.png) | ![Светлые однотонные значки](docs/images/icons-smooth.png) | ![Тёплый оттенок обоев](docs/images/icons-wallpaper.png) | ![Бирюзовый акцент](docs/images/icons-accent.png) |
+| ![Цвета приложений](docs/images/icons-original.png) | ![Светлые однотонные значки](docs/images/icons-opal.png) | ![Тёплый оттенок обоев](docs/images/icons-wallpaper.png) | ![Бирюзовый акцент](docs/images/icons-accent.png) |
 | Цвета приложений по умолчанию | В тон светлой или тёмной теме | Свой оттенок на каждом мониторе | Цвет из раздела «Цвета» |
 
 Для живых обоев выберите **Обои** и включите **Учитывать Wallpaper Engine**. Этот переключатель работает независимо от общей палитры. Opal берёт локальное превью проекта, поэтому оттенок меняется при смене обоев и остаётся стабильным во время анимации. Если превью недоступно, используется фон Windows. Ярлыки Windows сохраняют исходный вид.

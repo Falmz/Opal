@@ -63,7 +63,7 @@ def draw(s, t, k):
     B_.content(s, m, t, th)
     s.shade(FLAT, 960, 425, 760, 230, 0.42)
     f = font(118, 600)
-    w_ = f.getlength('Smooth')
+    w_ = f.getlength('Opal')
     q = 132.0
     x = 960 - (q + 34 + w_) / 2
     g = 10.0
@@ -81,7 +81,7 @@ def draw(s, t, k):
             shade=0.8,
             fill=(*TILE[i], 1.0),
         )
-    s.say(FLAT, 'Smooth', x + q + 34, 430 + 41, 118, WHITE, shadow=0.3)
+    s.say(FLAT, 'Opal', x + q + 34, 430 + 41, 118, WHITE, shadow=0.3)
 
 
 def both(s, t):
@@ -141,6 +141,8 @@ p = subprocess.Popen(
         'crop=1920:540:0:270',
         '-c:v',
         'libx264',
+        '-threads',
+        '2',
         '-preset',
         'slow',
         '-crf',
@@ -154,7 +156,8 @@ p = subprocess.Popen(
     ],
     stdin=subprocess.PIPE,
 )
-for n in range(int(L * 60)):
-    p.stdin.write(fr(s, n, sub, True))
-p.stdin.close()
-p.wait()
+with p:
+    for n in range(int(L * 60)):
+        p.stdin.write(fr(s, n, sub, True))
+if p.returncode:
+    raise SystemExit(p.returncode)
