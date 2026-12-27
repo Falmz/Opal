@@ -1,6 +1,6 @@
 //! The desktop picture: which it is, what it looks like, and changing it.
 use crate::image::{self, Pixels};
-use crate::util::take;
+use crate::util::{process_path, take, text};
 use windows::core::*;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::*;
@@ -8,6 +8,60 @@ use windows::Win32::UI::Shell::*;
 
 fn desktop() -> Result<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+}
+
+/// Follow the running instance, even if Steam installed it outside its default library.
+pub fn engine_config() -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path, Prefix};
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+
+    unsafe {
+        let mut session = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &mut session).ok()?;
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        Process32FirstW(*snapshot, &mut entry).ok()?;
+        loop {
+            // Only query the session and open a process for an exact executable name.
+            let name = text(&entry.szExeFile);
+            let pid = entry.th32ProcessID;
+            let mut other = 0;
+            if (name.eq_ignore_ascii_case("wallpaper64.exe") || name.eq_ignore_ascii_case("wallpaper32.exe")) && ProcessIdToSessionId(pid, &mut other).is_ok() && other == session {
+                if let Some(exe) = process_path(pid) {
+                    let path = Path::new(&exe);
+                    let local = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+                    if local && path.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.eq_ignore_ascii_case(&name)) {
+                        let config = path.with_file_name("config.json");
+                        if config.is_file() {
+                            return Some(config);
+                        }
+                    }
+                }
+            }
+            Process32NextW(*snapshot, &mut entry).ok()?;
+        }
+    }
+}
+
+/// Wallpaper Engine's monitor map uses the device interface path of a physical display.
+pub fn device_ids(name: &str) -> Vec<String> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE};
+    use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+
+    let adapter = HSTRING::from(name);
+    let mut ids = Vec::new();
+    for i in 0.. {
+        let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(&adapter, i, &mut device, EDD_GET_DEVICE_INTERFACE_NAME) }.as_bool() {
+            break;
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) && device.DeviceID[0] != 0 {
+            ids.push(text(&device.DeviceID));
+        }
+    }
+    ids
 }
 
 /// The picture shown at a point of the desktop, or a plain colour if there is none.

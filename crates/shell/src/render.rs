@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [icons=original|smooth|wallpaper] [engine] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -54,6 +54,13 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => IconStyle::Original,
         };
         st.cfg.bar.icon_style = style;
+        if style == IconStyle::Wallpaper && has("engine") {
+            let screens = os::util::monitors();
+            let mut colours = crate::wallpaper_engine::Sampler::default().sample(0, &screens);
+            if let Some(hue) = screens.iter().find(|m| m.primary).and_then(|m| colours.remove(&m.id)) {
+                st.engine_accents.insert(1, hue);
+            }
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "ru" | "en") && !a.contains('=')).collect();

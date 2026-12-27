@@ -14,7 +14,8 @@ pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
         IconStyle::Original => None,
         IconStyle::Smooth => Some(Tone { dark: st.pal.dark, hue: None }),
         IconStyle::Wallpaper => {
-            let hue = st.icon_accents.get(&monitor).copied().unwrap_or(Some(st.accent));
+            let engine = st.cfg.bar.wallpaper_engine.then(|| st.engine_accents.get(&monitor)).flatten();
+            let hue = engine.or_else(|| st.icon_accents.get(&monitor)).copied().unwrap_or(Some(st.accent));
             Some(Tone { dark: st.pal.dark, hue })
         }
     };
@@ -201,6 +202,16 @@ mod tests {
         assert!(Rc::ptr_eq(&red, &get(&st, 1)));
         assert_ne!(red.bgra, get(&st, 2).bgra);
         assert!(red.bgra[18] > red.bgra[16]);
+        let blue = get(&st, 2);
+        st.engine_accents.insert(1, Some(rgb(0x5151ec)));
+        assert!(Rc::ptr_eq(&get(&st, 1), &blue));
+        st.engine_accents.insert(1, None);
+        assert_eq!(get(&st, 1).bgra, get(&st, 3).bgra);
+        st.cfg.bar.wallpaper_engine = false;
+        assert!(Rc::ptr_eq(&get(&st, 1), &red));
+        st.cfg.bar.wallpaper_engine = true;
+        st.engine_accents.clear();
+        assert!(Rc::ptr_eq(&get(&st, 1), &red));
         st.icon_accents.insert(1, Some(rgb(0x5151ec)));
         assert_eq!(get(&st, 1).bgra, get(&st, 2).bgra);
         let grey = get(&st, 3);

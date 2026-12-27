@@ -269,6 +269,16 @@ fn rows(l: &mut List, p: Page) {
                 },
                 picks!(cfg.bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper),
             );
+            if cfg.bar.icon_style == IconStyle::Wallpaper {
+                let active = cfg.bar.wallpaper_engine && st.engine_accents.contains_key(&l.ui.ctx.monitor);
+                let source = if active { tr("Colour from the Wallpaper Engine preview") } else { tr("Using the Windows wallpaper") };
+                let from = l.ui.out.spots.len();
+                l.toggle(tr("Use Wallpaper Engine"), source, cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
+                // Expose the detected source to screen readers as well as the switch state.
+                if let Some(spot) = l.ui.out.spots.get_mut(from) {
+                    spot.detail = source.into();
+                }
+            }
             if !st.tasks.is_empty() {
                 if let Some(q) = l.row(tr("Icon preview"), "", 260.0).filter(|r| l.ui.p.sees(*r)) {
                     let monitor = l.ui.ctx.monitor;

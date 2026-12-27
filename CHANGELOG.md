@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.1
+
+**[Скачать smooth.exe для Windows 11 x64](https://github.com/Falmz/smooth/releases/download/v0.7.1/smooth.exe)** · Русский интерфейс, BatteryHub и проверка обновлений уже внутри.
+
+### Значки в цвет Wallpaper Engine
+
+- Откройте **Настройки → Панель → Приложения → Стиль значков → Обои**. Переключатель «Учитывать Wallpaper Engine» включён по умолчанию. Под ним виден текущий источник цвета.
+- Smooth подбирает оттенок по локальному превью активных обоев. Цвет остаётся стабильным при смене кадров видео или анимации. При выборе другого проекта оттенок обновляется автоматически.
+- У каждого монитора может быть свой цвет. Если Wallpaper Engine закрыт или превью недоступно, Smooth использует фон Windows. Чтобы всегда брать цвет из Windows, выключите переключатель.
+- Стили «Исходные» и «Smooth» по-прежнему доступны. Выбранный стиль и настройки автоматических обновлений сохраняются.
+
 ## 0.7.0
 
 **[Скачать smooth.exe для Windows 11 x64](https://github.com/Falmz/smooth/releases/download/v0.7.0/smooth.exe)** · Русский интерфейс и BatteryHub уже внутри.

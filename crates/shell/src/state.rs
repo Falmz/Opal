@@ -361,6 +361,8 @@ pub struct State {
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     /// Only the taskbar uses these variants. A grey desktop has an explicit None.
     pub icon_accents: HashMap<isize, Option<Color>>,
+    /// Overrides for monitors with a readable Wallpaper Engine project preview.
+    pub engine_accents: crate::wallpaper_engine::Accents,
     pub bar_icons: crate::bar_icons::Cache,
     pub wanted: RefCell<HashSet<String>>,
 
@@ -456,6 +458,7 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             icon_accents: Default::default(),
+            engine_accents: Default::default(),
             bar_icons: Default::default(),
             wanted: Default::default(),
             track: None,

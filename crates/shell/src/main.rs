@@ -22,6 +22,7 @@ mod ui;
 mod uia;
 mod update;
 mod views;
+mod wallpaper_engine;
 mod win;
 
 use smooth_core::i18n;

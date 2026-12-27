@@ -19,6 +19,8 @@ Click the island for all devices and **Refresh**. Move it by dragging, or switch
 
 В **Настройки → Панель → Приложения → Стиль значков** выберите оформление панели. Вариант «Обои» учитывает фон каждого монитора. Цвета ярлыков Windows сохраняются.
 
+Для живых обоев выберите **Обои → Учитывать Wallpaper Engine**. Smooth берёт оттенок из локального превью текущего проекта и меняет его при смене обоев. Если превью недоступно, используется фон Windows.
+
 | Исходные | Smooth | Обои |
 |---|---|---|
 | ![Значки программ](docs/images/icons-original.png) | ![Значки в стиле Smooth](docs/images/icons-smooth.png) | ![Значки в тёплых тонах](docs/images/icons-wallpaper.png) |
@@ -155,6 +157,8 @@ Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
 **Taskbar icons** can keep their original colours, follow the light or dark Smooth theme, or follow each monitor's wallpaper.
 Choose a style and see a live preview under *Settings → Bar → Apps → Icon style*.
+In Wallpaper mode, *Use Wallpaper Engine* follows the active project's local preview on each display, falling back to the Windows wallpaper.
+The tint stays stable throughout a video or animation. Smooth does not capture your screen.
 
 **Updates** come from stable [Falmz/smooth releases](https://github.com/Falmz/smooth/releases). Smooth checks on startup and every six hours.
 By default, it verifies the download and restarts when the PC is idle. If the new version fails to start, Smooth restores the previous one.

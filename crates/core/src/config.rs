@@ -210,6 +210,8 @@ pub struct Bar {
     pub icon_size: f32,
     /// How app icons are drawn on the bar. Custom icon files are kept in `icons`.
     pub icon_style: IconStyle,
+    /// In wallpaper mode, prefer Wallpaper Engine's preview on each screen when available.
+    pub wallpaper_engine: bool,
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
@@ -362,6 +364,7 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             icon_style: IconStyle::Original,
+            wallpaper_engine: true,
             magnify: true,
             middle_click_closes: false,
             labels: true,
@@ -563,6 +566,19 @@ mod tests {
             assert_eq!(c.bar.icons, legacy.bar.icons);
             assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         }
+    }
+
+    #[test]
+    fn wallpaper_engine_defaults_on_and_remembers_an_opt_out() {
+        assert!(Config::default().bar.wallpaper_engine);
+        let old = "[bar]\nicon_style = 'wallpaper'\n";
+        let legacy = Config::parse(old);
+        assert_eq!(legacy.bar.icon_style, IconStyle::Wallpaper);
+        assert!(legacy.bar.wallpaper_engine);
+        let windows = Config::parse(&format!("{old}wallpaper_engine = false"));
+        assert_eq!(windows.bar.icon_style, IconStyle::Wallpaper);
+        assert!(!windows.bar.wallpaper_engine);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&windows).unwrap()), windows);
     }
 
     #[test]

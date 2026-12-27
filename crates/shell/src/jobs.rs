@@ -73,6 +73,7 @@ pub enum Msg {
         blurred: Vec<(isize, Pixels)>,
     },
     Wallpapers(Vec<String>),
+    Engine(u64, Box<crate::wallpaper_engine::Sampler>, crate::wallpaper_engine::Accents),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -463,6 +464,14 @@ fn codex() -> Option<Plan> {
         f.read_to_end(&mut b).ok()?;
         usage::codex(&String::from_utf8_lossy(&b), *at)
     })
+}
+
+pub fn engine(link: &Link, revision: u64, monitors: Vec<os::util::Monitor>, mut sampler: Box<crate::wallpaper_engine::Sampler>) {
+    let link = link.clone();
+    thread("wallpaper-engine", move || {
+        let accents = sampler.sample(revision, &monitors);
+        link.send(Msg::Engine(revision, sampler, accents));
+    });
 }
 
 /// The first overlay is the one used for Smooth's main accent and wallpaper preview.

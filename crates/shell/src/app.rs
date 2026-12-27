@@ -40,6 +40,7 @@ pub enum Tick {
     Second,
     Stats,
     Batteries,
+    Engine,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -162,6 +163,8 @@ pub struct App {
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     wallpaper_request: u64,
+    /// The worker holds the cache during a poll. No second poll can run concurrently.
+    engine: Option<Box<crate::wallpaper_engine::Sampler>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -276,6 +279,7 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             wallpaper_request: 0,
+            engine: Some(Box::default()),
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -553,6 +557,7 @@ impl App {
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Batteries => self.refresh_batteries(false),
+            Tick::Engine => self.poll_engine(),
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory)) => Some(true),
@@ -1083,6 +1088,19 @@ impl App {
                     self.agents(now);
                 }
             }
+            Msg::Engine(revision, cache, accents) => {
+                if st.cfg.bar.icon_style == IconStyle::Wallpaper && st.cfg.bar.wallpaper_engine {
+                    self.engine = Some(cache);
+                    let current = self.wallpaper_request == revision;
+                    if current && accents != st.engine_accents {
+                        st.engine_accents = accents;
+                        self.dirty |= topic::ICONS;
+                    }
+                    self.after(Tick::Engine, if current { 5000 } else { 0 });
+                } else {
+                    self.engine = Some(Box::default());
+                }
+            }
             Msg::Wallpaper { request, small, accent, icon_accents, blurred } => {
                 // A slower, older job must never undo a new wallpaper or monitor layout.
                 if request != self.wallpaper_request {
@@ -1164,6 +1182,21 @@ impl App {
         let count = if glass || icons { self.screens.len() } else { 1 };
         let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
         jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass, icons);
+        if icons && self.st.cfg.bar.wallpaper_engine {
+            self.after(Tick::Engine, 0);
+        }
+    }
+
+    fn poll_engine(&mut self) {
+        if self.st.cfg.bar.icon_style != IconStyle::Wallpaper || !self.st.cfg.bar.wallpaper_engine {
+            return;
+        }
+        if self.game || !self.visible {
+            self.after(Tick::Engine, 5000);
+        } else if let Some(cache) = self.engine.take() {
+            let screens = self.screens.iter().map(|s| s.m.clone()).collect();
+            jobs::engine(&self.link, self.wallpaper_request, screens, cache);
+        }
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -2083,6 +2116,16 @@ impl App {
         let icon_style_changed = was.bar.icon_style != now.bar.icon_style;
         if icon_style_changed {
             self.st.icon_accents.clear();
+        }
+        if icon_style_changed || was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.cancel(Tick::Engine);
+            self.st.engine_accents.clear();
+            if self.engine.is_some() {
+                self.engine = Some(Box::default());
+            }
+            if now.bar.icon_style == IconStyle::Wallpaper && now.bar.wallpaper_engine {
+                self.after(Tick::Engine, 0);
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
