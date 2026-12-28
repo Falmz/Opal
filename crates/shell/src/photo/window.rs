@@ -1,9 +1,9 @@
-//! A normal resizable Windows window, with a composition surface and a
+//! A resizable window with an Opal title bar, a composition surface and a
 //! native text field. Dispatch interactions in the STA message loop so
 //! modal file dialogs never re-enter a mutable Rust callback.
 use super::{files, view::Layout, Action, Drag, Editor, Point, Source, Tool, TOOLS, XY};
 use smooth_compose::{Gfx, Layer};
-use smooth_core::i18n::tr;
+use smooth_core::{color::Palette, i18n::tr};
 use smooth_platform::clipboard::{self, Clip};
 use windows::{
     core::*,
@@ -30,9 +30,54 @@ fn scale(h: HWND) -> f32 {
 fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
+
+// Preserve native resize, snap and restore even though the entire window
+// belongs to the compositor. Do all hit testing in the same DIPs as Layout.
+fn hit_test(w: f32, h: f32, x: f32, y: f32, maximized: bool) -> u32 {
+    const EDGE: f32 = 5.;
+    if !maximized {
+        match (x < EDGE, x >= w - EDGE, y < EDGE, y >= h - EDGE) {
+            (true, _, true, _) => return HTTOPLEFT,
+            (_, true, true, _) => return HTTOPRIGHT,
+            (true, _, _, true) => return HTBOTTOMLEFT,
+            (_, true, _, true) => return HTBOTTOMRIGHT,
+            (true, _, _, _) => return HTLEFT,
+            (_, true, _, _) => return HTRIGHT,
+            (_, _, true, _) => return HTTOP,
+            (_, _, _, true) => return HTBOTTOM,
+            _ => {}
+        }
+    }
+    if Layout::draggable(w, h, x, y) {
+        HTCAPTION
+    } else {
+        HTCLIENT
+    }
+}
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(monitor, &mut info).as_bool().then_some(info) }
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
+            WM_NCCALCSIZE | WM_NCPAINT => return LRESULT(0),
+            WM_NCACTIVATE => return DefWindowProcW(h, m, w, LPARAM(-1)),
+            WM_NCHITTEST => {
+                // Screen coordinates are signed on secondary monitors.
+                let mut pt = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+                if ScreenToClient(h, &mut pt).as_bool() {
+                    if let Ok((width, height, s)) = client(h) {
+                        return LRESULT(hit_test(width, height, pt.x as f32 / s, pt.y as f32 / s, IsZoomed(h).as_bool()) as isize);
+                    }
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
+            WM_NCLBUTTONDBLCLK if w.0 == HTCAPTION as usize => {
+                let command = if IsZoomed(h).as_bool() { SC_RESTORE } else { SC_MAXIMIZE };
+                return DefWindowProcW(h, WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+            }
             WM_CLOSE | WM_SIZE | WM_CAPTURECHANGED | WM_CANCELMODE => {
                 let event = match m {
                     WM_CLOSE => CLOSE,
@@ -50,7 +95,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_GETMINMAXINFO => {
                 let min = &mut *(l.0 as *mut MINMAXINFO);
                 let s = scale(h);
-                min.ptMinTrackSize = POINT { x: (680. * s) as i32, y: (466. * s) as i32 };
+                min.ptMinTrackSize = POINT { x: (660. * s).ceil() as i32, y: (450. * s).ceil() as i32 };
+                if let Some(info) = monitor_info(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)) {
+                    let a = info.rcWork;
+                    // The maximized origin is relative to the current monitor.
+                    // A taskbar at the top or on the left shifts the origin.
+                    min.ptMaxPosition = POINT { x: a.left - info.rcMonitor.left, y: a.top - info.rcMonitor.top };
+                    min.ptMaxSize = POINT { x: a.right - a.left, y: a.bottom - a.top };
+                    min.ptMinTrackSize.x = min.ptMinTrackSize.x.min(min.ptMaxSize.x);
+                    min.ptMinTrackSize.y = min.ptMinTrackSize.y.min(min.ptMaxSize.y);
+                }
             }
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -70,6 +124,7 @@ impl Window {
         unsafe {
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
                 lpszClassName: CLASS,
@@ -80,19 +135,20 @@ impl Window {
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return Err(Error::from_thread());
             }
-            let win =
-                Self(CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, &title(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 980, 710, None, None, Some(instance), None)?);
+            let style = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+            let win = Self(CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW, CLASS, &title(), style, 0, 0, 980, 710, None, None, Some(instance), None)?);
             let h = win.0;
             let on = dark as i32;
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &DWMWA_COLOR_NONE as *const _ as _, 4);
             let mut cursor = POINT::default();
             let _ = GetCursorPos(&mut cursor);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            if let Some(info) = monitor_info(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)) {
                 let a = info.rcWork;
                 let _ = SetWindowPos(h, None, a.left, a.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
                 let (w, hgt) = (((1120. * scale(h)) as i32).min(a.right - a.left), ((790. * scale(h)) as i32).min(a.bottom - a.top));
-                SetWindowPos(h, None, a.left + (a.right - a.left - w) / 2, a.top + (a.bottom - a.top - hgt) / 2, w, hgt, SWP_NOACTIVATE | SWP_NOZORDER)?;
+                SetWindowPos(h, None, a.left + (a.right - a.left - w) / 2, a.top + (a.bottom - a.top - hgt) / 2, w, hgt, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED)?;
             }
             Ok(win)
         }
@@ -103,20 +159,30 @@ struct Input {
     anchor: Point,
 }
 impl Input {
-    fn new(h: HWND, pt: Point, click: XY, layout: &Layout, s: f32) -> Result<Self> {
-        let canvas = layout.canvas;
+    fn bounds(click: XY, canvas: smooth_core::Rect, s: f32) -> (i32, i32, i32, i32) {
         let x = click.0.min(canvas.right() - 280.).max(canvas.x);
         let y = click.1.min(canvas.bottom() - 36.).max(canvas.y);
+        ((x * s) as i32, (y * s) as i32, (276. * s) as i32, (32. * s) as i32)
+    }
+    fn reposition(&self, editor: &Editor, canvas: smooth_core::Rect, s: f32) -> Result<()> {
+        let r = editor.frame(canvas);
+        let src = editor.doc.pixels();
+        let xy = (r.x + r.w * self.anchor.0 as f32 / src.w as f32, r.y + r.h * self.anchor.1 as f32 / src.h as f32);
+        let (x, y, w, h) = Self::bounds(xy, canvas, s);
+        unsafe { SetWindowPos(self.field.0, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER) }
+    }
+    fn new(h: HWND, pt: Point, click: XY, layout: &Layout, s: f32) -> Result<Self> {
+        let (x, y, w, height) = Self::bounds(click, layout.canvas, s);
         unsafe {
             let field = Window(CreateWindowExW(
                 WS_EX_CLIENTEDGE,
                 w!("EDIT"),
                 None,
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-                (x * s) as i32,
-                (y * s) as i32,
-                (276. * s) as i32,
-                (32. * s) as i32,
+                x,
+                y,
+                w,
+                height,
                 Some(h),
                 None,
                 Some(GetModuleHandleW(None)?.into()),
@@ -147,7 +213,7 @@ impl Drop for Apartment {
         unsafe { RoUninitialize() }
     }
 }
-pub(super) fn run(source: Option<Source>, dark: bool) -> Result<()> {
+pub(super) fn run(source: Option<Source>, pal: Palette) -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
     }
@@ -161,8 +227,8 @@ pub(super) fn run(source: Option<Source>, dark: bool) -> Result<()> {
             None => return Ok(()),
         },
     };
-    let mut editor = Editor::from_source(src, dark)?;
-    let win = Window::new(dark)?;
+    let mut editor = Editor::from_source(src, pal)?;
+    let win = Window::new(pal.dark)?;
     let h = win.0;
     let gfx = Gfx::new()?;
     let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
@@ -286,7 +352,11 @@ impl Editor {
         }
         self.notice = None;
         match action {
-            Action::Open => match files::choose(h).and_then(|path| path.map(|p| Self::from_source(Source::File(p), self.dark)).transpose()) {
+            Action::Close => unsafe {
+                // Follow the same save/cancel path as Alt+F4.
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            Action::Open => match files::choose(h).and_then(|path| path.map(|p| Self::from_source(Source::File(p), self.pal)).transpose()) {
                 Ok(Some(next)) if self.confirm(h) => *self = next,
                 Err(_) => self.notice = Some(tr("Could not open the image")),
                 _ => {}
@@ -313,7 +383,13 @@ impl Editor {
     }
     fn event(&mut self, h: HWND, msg: &MSG, input: &mut Option<Input>) -> Result<Response> {
         use Response::*;
-        let m = msg.message;
+        // CS_DBLCLKS is for the caption. A second click on the canvas or
+        // an action is still a regular press.
+        let m = match msg.message {
+            WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
+            WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+            other => other,
+        };
         let k = VIRTUAL_KEY(msg.wParam.0 as u16);
         if msg.hwnd != h {
             if m != WM_KEYDOWN {
@@ -359,14 +435,18 @@ impl Editor {
                     return Ok(Quit);
                 }
             }
+            RESIZE if w <= 0. || height <= 0. => return Ok(Handled),
             RESIZE => {
                 self.bound_pan(canvas);
+                if let Some(i) = input.as_ref() {
+                    i.reposition(self, canvas, s)?;
+                }
             }
             LOST | WM_RBUTTONDOWN => {
                 if m == LOST && unsafe { GetCapture() } == h {
                     return Ok(Handled);
                 }
-                if self.drag.take().is_none() {
+                if !std::mem::take(&mut self.close_pressed) && self.drag.take().is_none() {
                     return Ok(Handled);
                 }
                 release(h);
@@ -402,8 +482,15 @@ impl Editor {
                 }
             }
             WM_MBUTTONDOWN | WM_LBUTTONDOWN => {
-                if self.drag.is_some() {
+                if self.drag.is_some() || self.close_pressed || (m == WM_MBUTTONDOWN && !canvas.contains(xy.0, xy.1)) {
                     return Ok(Handled);
+                }
+                if hit == Some(Action::Close) {
+                    self.close_pressed = true;
+                    unsafe {
+                        let _ = SetCapture(h);
+                    }
+                    return Ok(Redraw);
                 }
                 let typing = input.is_some();
                 if let Some(i) = input.take() {
@@ -431,6 +518,13 @@ impl Editor {
                     }
                 }
             }
+            WM_LBUTTONUP if self.close_pressed => {
+                self.close_pressed = false;
+                release(h);
+                if hit == Some(Action::Close) {
+                    self.act(h, Action::Close, &layout);
+                }
+            }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 if self.drag.is_none() {
                     return Ok(Handled);
@@ -447,11 +541,14 @@ impl Editor {
                 if self.drag.is_none() && canvas.contains(xy.0, xy.1) {
                     let delta = (msg.wParam.0 >> 16) as i16;
                     self.zoom_at(canvas, xy, 1.2_f32.powf(delta as f32 / 120.));
+                    if let Some(i) = input.as_ref() {
+                        i.reposition(self, canvas, s)?;
+                    }
                 }
             }
             WM_KEYDOWN => {
                 if k == VK_ESCAPE {
-                    if self.drag.take().is_some() {
+                    if std::mem::take(&mut self.close_pressed) || self.drag.take().is_some() {
                         release(h);
                     } else if self.confirm(h) {
                         return Ok(Quit);
@@ -480,6 +577,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::photo::default_palette;
     use smooth_core::rect;
     use smooth_platform::image::Pixels;
     use std::sync::Arc;
@@ -488,20 +586,38 @@ mod tests {
         Pixels { w: 336, h: 220, bgra: vec![255; 336 * 220 * 4] }
     }
     #[test]
+    fn resizing_is_only_available_on_the_restored_frame() {
+        for (x, y, edge) in [(1., 1., HTTOPLEFT), (400., 1., HTTOP), (799., 1., HTTOPRIGHT), (799., 599., HTBOTTOMRIGHT), (1., 599., HTBOTTOMLEFT), (400., 599., HTBOTTOM)] {
+            assert_eq!(hit_test(800., 600., x, y, false), edge);
+            assert!(matches!(hit_test(800., 600., x, y, true), HTCAPTION | HTCLIENT));
+        }
+    }
+    #[test]
     fn controls_are_accessible_at_compact_and_normal_widths() {
-        for (w, h) in [(664., 416.), (770., 570.), (880., 604.), (1080., 720.)] {
+        for (w, h) in [(660., 450.), (664., 416.), (770., 570.), (864., 565.), (880., 620.), (1080., 720.)] {
             for tool in TOOLS {
                 let l = Layout::new(w, h, tool);
+                assert_eq!(hit_test(w, h, 100., 37., false), HTCAPTION);
+                assert!(l.canvas.bottom() + 36. < h);
                 for &(a, r) in &l.buttons {
                     assert!(r.x >= 0. && r.y >= 0. && r.right() <= w && r.bottom() <= h, "{a:?} {r:?}");
                     assert_eq!(l.at(r.cx(), r.cy()), Some(a));
+                    assert_eq!(hit_test(w, h, r.cx(), r.cy(), false), HTCLIENT);
+                    assert!(r.right() <= l.canvas.x || r.bottom() <= l.canvas.y || r.y >= l.canvas.bottom());
+                    for &(b, other) in &l.buttons {
+                        if b != a {
+                            let dx = r.right().min(other.right()) - r.x.max(other.x);
+                            let dy = r.bottom().min(other.bottom()) - r.y.max(other.y);
+                            assert!(dx < 0.01 || dy < 0.01, "{a:?} overlaps {b:?}");
+                        }
+                    }
                 }
             }
         }
     }
     #[test]
     fn zoom_keeps_the_pixel_under_the_pointer_and_clips_to_the_photo() {
-        let mut e = Editor::new(sample(), None, true);
+        let mut e = Editor::new(sample(), None, default_palette(true));
         let canvas = rect(35., 80., 600., 324.);
         let cursor = (340., 252.);
         let pixel = e.image_point(e.frame(canvas), cursor);
@@ -521,12 +637,19 @@ mod tests {
             unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
         let win = Window::new(true)?;
         let h = win.0;
+        let mut outer = RECT::default();
+        let mut inner = RECT::default();
+        unsafe {
+            GetWindowRect(h, &mut outer)?;
+            GetClientRect(h, &mut inner)?;
+        }
+        assert_eq!((inner.right, inner.bottom), (outer.right - outer.left, outer.bottom - outer.top));
         let gfx = Gfx::new()?;
         let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
         let layer = gfx.layer()?;
         target.SetRoot(&layer.visual)?;
         let original = Arc::new(sample());
-        let mut e = Editor::from_source(Source::Memory(original.clone()), true)?;
+        let mut e = Editor::from_source(Source::Memory(original.clone()), default_palette(true))?;
         e.draw(h, &layer)?;
         let (w, height, s) = client(h)?;
         let l = Layout::new(w, height, e.tool);
@@ -540,6 +663,10 @@ mod tests {
             let rect = l.buttons.iter().find(|t| t.0 == a).unwrap().1;
             send(e, WM_LBUTTONDOWN, rect.center_point())
         };
+        click(&mut e, Action::Close)?;
+        assert!(e.close_pressed);
+        send(&mut e, WM_LBUTTONUP, r.center_point())?;
+        assert!(!e.close_pressed);
         click(&mut e, Action::Tool(Tool::Arrow))?;
         send(&mut e, WM_LBUTTONDOWN, (r.cx() - 60., r.cy() - 45.))?;
         send(&mut e, WM_MOUSEMOVE, r.center_point())?;

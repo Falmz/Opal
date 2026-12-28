@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.12
+
+### Русский
+
+**Редактор фото теперь выглядит как настройки Opal.** При открытии из панели он использует её текущие цвета.
+
+- Выберите инструмент в левом меню. Рамка показывает, какой инструмент активен.
+- Цвет и толщина линии находятся под изображением. Вверху доступны масштаб, отмена, повтор и поворот.
+- Перетащите окно за заголовок. Двойной щелчок разворачивает его или возвращает прежний размер.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.12/Opal.exe).
+
+### English
+
+**The image editor now matches Opal Settings.** When opened from the bar, it uses the bar's current colours.
+
+- Choose a tool in the left sidebar. An outline marks the active tool.
+- Adjust colour and line thickness below the image. Zoom, undo, redo and rotate are at the top.
+- Drag the title to move the window. Double-click to maximise it or restore its previous size.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.12/Opal.exe).
+
 ## 0.7.11
 
 ### Русский

@@ -14,9 +14,9 @@ use std::rc::Rc;
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
-const NAV: f32 = 216.0;
-const ROW_PAD: f32 = 16.0;
-const ROW_RADIUS: f32 = 14.0;
+pub(crate) const NAV: f32 = 216.0;
+pub(crate) const ROW_PAD: f32 = 16.0;
+pub(crate) const ROW_RADIUS: f32 = 14.0;
 
 fn page(p: Page) -> (char, &'static str) {
     match p {

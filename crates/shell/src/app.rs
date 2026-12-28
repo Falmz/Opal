@@ -1812,7 +1812,7 @@ impl App {
         self.expect();
         self.close(false);
         self.drop_shot();
-        crate::photo::open(source, &self.link, self.st.pal.dark);
+        crate::photo::open(source, &self.link, self.st.pal);
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {

@@ -87,9 +87,12 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
 }
 /// The mark of the app: four drops around a point.
 pub fn mark(ui: &Ui, r: Rect) {
-    let c = ui.c;
+    brand(ui.p, ui.c, r);
+}
+
+pub(crate) fn brand(p: &smooth_compose::Painter, c: smooth_core::color::Palette, r: Rect) {
     let (s, gap) = (r.w * 0.46, r.w * 0.08);
     for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
+        p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
     }
 }

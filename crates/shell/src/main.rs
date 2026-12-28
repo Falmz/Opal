@@ -99,7 +99,7 @@ fn main() {
         "" | "--try" => run(first == "--try"),
         "--typing-credits" => print!("{}\n{}", include_str!("../../core/src/typing/WORDS.md"), smooth_platform::screen::QR_NOTICE),
         "--edit" => {
-            if photo::standalone(args.get(1).cloned(), util::system_look().dark).is_err() {
+            if photo::standalone(args.get(1).cloned()).is_err() {
                 std::process::exit(1);
             }
         }

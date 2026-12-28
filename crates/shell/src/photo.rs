@@ -9,7 +9,11 @@ mod window;
 use crate::jobs::{Link, Msg};
 use model::{Document, Point, Tool};
 use smooth_compose::{Bitmap, Gfx};
-use smooth_core::{i18n::tr, Rect};
+use smooth_core::{
+    color::{rgb, Palette},
+    i18n::tr,
+    Rect,
+};
 use smooth_platform::image::{self, Pixels};
 use std::{
     path::Path,
@@ -37,13 +41,13 @@ pub fn busy() -> bool {
     ACTIVE.load(Ordering::SeqCst) > 0
 }
 
-pub fn open(source: Source, link: &Link, dark: bool) {
+pub fn open(source: Source, link: &Link, pal: Palette) {
     ACTIVE.fetch_add(1, Ordering::SeqCst);
     let session = Session;
     let sender = link.clone();
     let result = std::thread::Builder::new().name("Opal image editor".into()).spawn(move || {
         let _session = session;
-        if window::run(Some(source), dark).is_err() {
+        if window::run(Some(source), pal).is_err() {
             sender.send(Msg::CaptureStatus(tr("Image editor"), tr("Could not open the image")));
         }
     });
@@ -51,8 +55,22 @@ pub fn open(source: Source, link: &Link, dark: bool) {
         link.send(Msg::CaptureStatus(tr("Image editor"), tr("Could not open an image editor")));
     }
 }
-pub fn standalone(path: Option<String>, dark: bool) -> Result<()> {
-    window::run(path.map(Source::File), dark).inspect_err(|_| window::failed())
+pub fn standalone(path: Option<String>) -> Result<()> {
+    use smooth_core::config::{Config, Theme};
+    use smooth_platform::util;
+    let sys = util::system_look();
+    let look = Config::for_shell(&util::data_dir()).look;
+    let dark = match look.theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::Auto => sys.dark,
+    };
+    let pal = look.palette(dark, default_palette(dark).accent, None, sys.accent);
+    window::run(path.map(Source::File), pal).inspect_err(|_| window::failed())
+}
+
+fn default_palette(dark: bool) -> Palette {
+    Palette::wallpaper(dark, rgb(if dark { 0xa0a0a0 } else { 0x656565 }), 0.7)
 }
 
 const COLOURS: [u32; 9] = [0xff535c, 0xff993d, 0xffd23e, 0x3cd799, 0x31bfea, 0x4777ff, 0xac7aff, 0xffffff, 0x17191e];
@@ -73,6 +91,7 @@ enum Action {
     ZoomIn,
     ZoomOut,
     Fit,
+    Close,
 }
 type XY = (f32, f32);
 struct Drag {
@@ -84,7 +103,7 @@ struct Editor {
     path: Option<String>,
     bitmap: Option<Rc<Bitmap>>,
     transparent: bool,
-    dark: bool,
+    pal: Palette,
     tool: Tool,
     ink: usize,
     width: usize,
@@ -92,17 +111,18 @@ struct Editor {
     pan: XY,
     drag: Option<Drag>,
     hover: Option<Action>,
+    close_pressed: bool,
     keyboard: Option<Action>,
     notice: Option<&'static str>,
 }
 impl Editor {
-    fn new(p: Pixels, path: Option<String>, dark: bool) -> Self {
+    fn new(p: Pixels, path: Option<String>, pal: Palette) -> Self {
         Self {
             transparent: p.bgra.as_chunks::<4>().0.iter().any(|v| v[3] != 255),
             doc: Document::new(p),
             path,
             bitmap: None,
-            dark,
+            pal,
             tool: Tool::Pen,
             ink: 0,
             width: 1,
@@ -110,14 +130,15 @@ impl Editor {
             pan: (0., 0.),
             drag: None,
             hover: None,
+            close_pressed: false,
             keyboard: None,
             notice: None,
         }
     }
-    fn from_source(src: Source, dark: bool) -> Result<Self> {
+    fn from_source(src: Source, pal: Palette) -> Result<Self> {
         Ok(match src {
-            Source::File(path) => Self::new(files::load(&path)?, Some(path), dark),
-            Source::Memory(pixels) => Self::new(Arc::unwrap_or_clone(pixels), None, dark),
+            Source::File(path) => Self::new(files::load(&path)?, Some(path), pal),
+            Source::Memory(pixels) => Self::new(Arc::unwrap_or_clone(pixels), None, pal),
         })
     }
     fn name(&self) -> &str {
@@ -219,7 +240,7 @@ pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32)
     if !(0.5..=3.).contains(&scale) {
         return Err(E_INVALIDARG.into());
     }
-    let mut e = Editor::from_source(Source::File(path.ok_or(E_INVALIDARG)?.into()), dark)?;
+    let mut e = Editor::from_source(Source::File(path.ok_or(E_INVALIDARG)?.into()), default_palette(dark))?;
     let (w, h) = ((1080. * scale) as u32, (720. * scale) as u32);
     let p = e.doc.pixels();
     let (x, y) = (p.w as i32, p.h as i32);

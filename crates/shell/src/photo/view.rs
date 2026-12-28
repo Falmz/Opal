@@ -7,54 +7,85 @@ use smooth_core::{
     rect, Rect,
 };
 
+use crate::views::{
+    settings::{NAV, ROW_PAD, ROW_RADIUS},
+    welcome::brand,
+};
+
+const TOP: f32 = 66.;
+const HEAD_Y: f32 = 37.;
+const HEADER_ACTIONS: [(Action, f32); 4] = [(Action::Undo, 165.), (Action::Redo, 129.), (Action::Rotate, 93.), (Action::Close, 43.)];
+
+fn header(w: f32) -> [(Action, Rect); 4] {
+    HEADER_ACTIONS.map(|(a, offset)| (a, rect(w - offset - 16., HEAD_Y - 16., 32., 32.)))
+}
+
 pub(super) struct Layout {
     pub canvas: Rect,
     pub buttons: Vec<(Action, Rect)>,
+    rail: f32,
+    divider: f32,
+    zoom: Rect,
+    card: Rect,
+    ink: Option<(Rect, Rect)>,
+    width: Option<(Rect, Rect)>,
 }
+
 impl Layout {
     pub fn new(w: f32, h: f32, tool: Tool) -> Self {
-        let rail = if h >= 568. && w >= 770. { 118. } else { 64. };
-        let canvas = rect(rail, 64., (w - rail).max(1.), (h - 64. - 94.).max(1.));
-        let mut buttons = vec![(Action::Open, rect(16., 13., if w >= 780. { 112. } else { 40. }, 38.))];
-        let mut x = buttons[0].1.right() + 13.;
-        for a in [Action::Undo, Action::Redo, Action::Rotate] {
-            buttons.push((a, rect(x, 13., 38., 38.)));
-            x += 40.;
-        }
-        let save_width = if w >= 740. { 152. } else { 46. };
-        let copy_width = if w >= 860. { 132. } else { 42. };
-        let end = w - 16. - save_width;
-        buttons.push((Action::Copy, rect(end - 8. - copy_width, 13., copy_width, 38.)));
-        buttons.push((Action::Save, rect(end, 13., save_width, 38.)));
-        let step = ((h - 80.) / 8.).clamp(30., 72.);
+        let rail = (w * 0.25).clamp(178., NAV);
+        let step = ((h - TOP - 28.) / (TOOLS.len() + 3) as f32).min(40.);
+        let row = |y| rect(12., y + 1.5, rail - 24., step - 3.);
+        let mut buttons = Vec::with_capacity(32);
         for (i, t) in TOOLS.iter().enumerate() {
-            buttons.push((Action::Tool(*t), rect(8., 71. + i as f32 * step, rail - 16., step - 4.)));
+            buttons.push((Action::Tool(*t), row(TOP + i as f32 * step)));
         }
-        let mut x = rail + 14.;
-        let gap = ((w - rail - 360.) / 9.).clamp(22., 33.);
-        let y = h - 30.;
-        if !matches!(tool, Tool::Crop | Tool::Mosaic) {
-            for j in 0..COLOURS.len() {
-                buttons.push((Action::Ink(j), rect(x, y - 17., gap, 34.)));
-                x += gap;
+        let commands = h - 14. - step * 3.;
+        for (i, a) in [Action::Open, Action::Copy, Action::Save].into_iter().enumerate() {
+            buttons.push((a, row(commands + i as f32 * step)));
+        }
+        let divider = commands - 7.;
+        buttons.extend(header(w));
+
+        let x = rail + 26.;
+        let right = w - 26.;
+        let span = right - x;
+        let zoom = rect(right - 136., TOP, 136., 32.);
+        let mut q = zoom.inset(3., 2.);
+        buttons.push((Action::ZoomOut, q.cut_left(32.)));
+        let plus = q.cut_right(32.);
+        buttons.push((Action::Fit, q));
+        buttons.push((Action::ZoomIn, plus));
+
+        let row_y = h - 62.;
+        let status_bottom = if tool == Tool::Crop { h - 6. } else { row_y };
+        let card = rect(x, 106., span, (status_bottom - 36. - 106.).max(12.));
+        let canvas = card.inset(5., 5.);
+        let compact = span < 550. && tool != Tool::Mosaic;
+        let split = if tool == Tool::Mosaic { 0. } else { (span * 0.57).round() };
+        let mut choices = |r: Rect, n: usize, max_step: f32, label_width: f32, make: fn(usize) -> Action| {
+            let pad = if compact { 8. } else { ROW_PAD };
+            let reserve = if compact { 0. } else { label_width };
+            let step = ((r.w - reserve - pad * 2. - 6.) / n as f32).min(max_step);
+            let well_w = n as f32 * step + 6.;
+            let well = rect(if compact { r.cx() - well_w * 0.5 } else { r.right() - pad - well_w }, r.y + 5., well_w, 34.);
+            for i in 0..n {
+                buttons.push((make(i), rect(well.x + 3. + i as f32 * step, well.y + 3., step, 28.)));
             }
-            x += 12.;
-        }
-        if tool != Tool::Crop {
-            let step = ((w - x - 185.) / 4.).clamp(22., 38.);
-            for i in 0..4 {
-                buttons.push((Action::Width(i), rect(x, y - 17., step, 34.)));
-                x += step;
-            }
-        }
-        buttons.extend([(Action::ZoomOut, rect(w - 180., y - 17., 36., 34.)), (Action::Fit, rect(w - 142., y - 17., 86., 34.)), (Action::ZoomIn, rect(w - 54., y - 17., 36., 34.))]);
-        Self { canvas, buttons }
+            (r, well)
+        };
+        let ink = (!matches!(tool, Tool::Crop | Tool::Mosaic)).then(|| choices(rect(x, row_y, split - 4., 44.), COLOURS.len(), 30., 54., Action::Ink));
+        let start = if split > 0. { split + 4. } else { 0. };
+        let width = (tool != Tool::Crop).then(|| choices(rect(x + start, row_y, span - start, 44.), SIZES.len(), 42., 66., Action::Width));
+        Self { canvas, buttons, rail, divider, zoom, card, ink, width }
     }
     pub fn at(&self, x: f32, y: f32) -> Option<Action> {
         self.buttons.iter().find(|(_, r)| r.contains(x, y)).map(|b| b.0)
     }
+    pub fn draggable(w: f32, _h: f32, x: f32, y: f32) -> bool {
+        y < TOP && !header(w).iter().any(|(_, r)| r.contains(x, y))
+    }
 }
-
 fn text(p: &Painter, s: &str, r: Rect, size: f32, col: Color, align: Align, weight: u16) {
     p.text(s, r, TextStyle { size, weight, align, color: col, wrap: false });
 }
@@ -62,6 +93,7 @@ fn text(p: &Painter, s: &str, r: Rect, size: f32, col: Color, align: Align, weig
 impl Action {
     fn label(self) -> &'static str {
         match self {
+            Self::Close => tr("Close"),
             Self::Open => tr("Open"),
             Self::Copy => tr("Copy"),
             Self::Save => tr("Save a copy"),
@@ -87,6 +119,7 @@ impl Action {
     }
     fn hint(self) -> String {
         let hotkey = match self {
+            Self::Close => "Esc",
             Self::Open => "Ctrl + O",
             Self::Copy => "Ctrl + C",
             Self::Save => "Ctrl + S",
@@ -105,9 +138,9 @@ impl Action {
 }
 fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
     let (x, y) = r.center_point();
-    let line = |v: &[(f32, f32)]| p.polyline(&v.iter().map(|(a, b)| (x + a, y + b)).collect::<Vec<_>>(), 1.8, c);
+    let line = |v: &[(f32, f32)]| p.polyline(&v.iter().map(|(a, b)| (x + a * 0.78, y + b * 0.78)).collect::<Vec<_>>(), 1.35, c);
     match t {
-        Tool::Pen => p.icon(g::EDIT, r, 19., c),
+        Tool::Pen => p.icon(g::EDIT, r, 15., c),
         Tool::Marker => {
             line(&[(-8., 5.), (-6., 0.), (3., -9.), (9., -3.), (0., 6.), (-5., 7.), (-8., 5.)]);
             line(&[(-5., 0.), (0., 5.)]);
@@ -117,8 +150,8 @@ fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
             line(&[(-8., 8.), (8., -8.)]);
             line(&[(-2., -8.), (8., -8.), (8., 2.)]);
         }
-        Tool::Rect => p.stroke(r.center(19., 15.), 2., 1.8, c),
-        Tool::Ellipse => p.outline_ellipse(r.center(20., 16.), 1.8, c),
+        Tool::Rect => p.stroke(r.center(15., 12.), 2., 1.35, c),
+        Tool::Ellipse => p.outline_ellipse(r.center(16., 13.), 1.35, c),
         Tool::Text => {
             line(&[(-8., -4.), (-8., -8.), (8., -8.), (8., -4.)]);
             line(&[(0., -8.), (0., 8.)]);
@@ -131,7 +164,7 @@ fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
         Tool::Mosaic => {
             for i in -1..=1 {
                 for j in -1..=1 {
-                    p.fill(rect(x - 2.5 + i as f32 * 6.5, y - 2.5 + j as f32 * 6.5, 5., 5.), 0.9, c.alpha(if (i + j) % 2 == 0 { 1. } else { 0.5 }));
+                    p.fill(rect(x - 2. + i as f32 * 5., y - 2. + j as f32 * 5., 4., 4.), 0.65, c.alpha(if (i + j) % 2 == 0 { 1. } else { 0.5 }));
                 }
             }
         }
@@ -180,100 +213,112 @@ impl Editor {
     pub(super) fn paint(&mut self, p: &mut Painter, scale: f32) {
         let a = p.area();
         let (w, h) = (a.w, a.h);
-        let layout = Layout::new(w, h, self.tool);
-        let panel = if self.dark { rgb(0x202028) } else { rgb(0xfafaff) };
-        let fg = if self.dark { rgb(0xf2f2f8) } else { rgb(0x1e1e29) };
-        let accent = if self.dark { rgb(0xb3a2ff) } else { rgb(0x654ac9) };
-        let secondary = fg.mix(panel, 0.35);
-        let line = fg.alpha(0.09);
-        let canvas = layout.canvas;
-        p.fill(a, 0., panel);
-        p.fill(canvas, 0., if self.dark { rgb(0x121217) } else { rgb(0xe5e6ee) });
-        self.paint_image(p, canvas);
-        p.fill(rect(0., 63., w, 1.), 0., line);
-        p.fill(rect(canvas.x - 1., 64., 1., h - 64.), 0., line);
-        let l = layout.buttons[3].1.right() + 12.;
-        let right = layout.buttons[4].1.x - 12.;
-        let title = rect(l, 0., (right - l).max(0.), 64.);
-        let pix = self.doc.pixels();
-        let dirty = if self.doc.dirty() { "  •" } else { "" };
-        text(p, &format!("{}{dirty}", self.name()), rect(l, 8., title.w, 26.), 14., fg, Align::Center, 600);
-        text(p, &format!("{} × {} px", pix.w, pix.h), rect(l, 31., title.w, 22.), 12., secondary, Align::Center, 400);
+        let l = Layout::new(w, h, self.tool);
+        let c = self.pal;
+        let top = c.solid.mix(c.tint.0, 0.45).alpha(1.);
+        let bottom = c.solid.mix(c.tint.1, 0.45).alpha(1.);
+        p.fill_gradient(a, 0., &[(0., top), (1., bottom)], false);
+        brand(p, c, rect(21., 27., 20., 20.));
+        text(p, smooth_core::APP, rect(52., 14., l.rail - 60., 46.), 15., c.text, Align::Left, 600);
+        p.fill(rect(l.rail, 16., 1., h - 32.), 0., c.line);
+        p.fill(rect(22., l.divider, l.rail - 44., 1.), 0., c.line);
 
-        let percent = self.frame(canvas).w * scale / pix.w as f32 * 100.;
-        for &(button, r) in &layout.buttons {
-            let active = matches!(button,Action::Tool(t) if self.tool==t) || matches!(button,Action::Width(i) if self.width==i);
-            let hot = self.hover == Some(button) && self.enabled(button);
-            let (mut c, bg) = if button == Action::Save {
-                (if self.dark { rgb(0x201833) } else { Color::WHITE }, accent.mix(fg, if hot { 0.14 } else { 0. }))
-            } else if active {
-                (accent, accent.alpha(if hot { 0.24 } else { 0.15 }))
-            } else {
-                (
-                    fg,
-                    fg.alpha(if hot {
-                        0.12
-                    } else if matches!(button, Action::Copy | Action::Open | Action::Fit) {
-                        0.065
-                    } else {
-                        0.
-                    }),
-                )
-            };
-            if !self.enabled(button) {
-                c = c.alpha(0.28);
+        let x = l.card.x;
+        text(p, tr("Image editor"), rect(x, 16., header(w)[0].1.x - x - 8., 42.), 20., c.text, Align::Left, 600);
+        p.fill(rect(w - 68., 27., 1., 20.), 0., c.line);
+        let pix = self.doc.pixels();
+        let percent = self.frame(l.canvas).w * scale / pix.w as f32 * 100.;
+        let info = format!("{} × {}", pix.w, pix.h);
+        let info_w = p.measure(&info, 12.5, 400) + 4.;
+        let name = self.name();
+        let name_w = (p.measure(name, 13., 600) + 3.).min(l.zoom.x - x - info_w - 44.);
+        text(p, name, rect(x + 4., TOP, name_w, 32.), 13., c.dim, Align::Left, 600);
+        let mut after = x + name_w + 4.;
+        if self.doc.dirty() {
+            p.circle(after + 6., TOP + 16., 3., c.accent);
+            after += 12.;
+        }
+        text(p, &info, rect(after + 10., TOP, info_w, 32.), 12.5, c.faint, Align::Left, 400);
+        p.fill(l.zoom, 12., c.card);
+        p.fill(l.card, ROW_RADIUS, c.card);
+        self.paint_image(p, l.canvas);
+
+        let width_label = if matches!(self.tool, Tool::Text | Tool::Mosaic) { tr("Size") } else { tr("Thickness") };
+        for (pair, label) in [(l.ink, tr("Colour")), (l.width, width_label)] {
+            if let Some((r, well)) = pair {
+                p.fill(r, ROW_RADIUS, c.card);
+                if well.x - r.x > ROW_PAD + 42. {
+                    text(p, label, rect(r.x + ROW_PAD, r.y, well.x - r.x - ROW_PAD - 4., r.h), 13.5, c.text, Align::Left, 400);
+                }
+                p.fill(well, 12., c.well);
             }
-            if bg.a > 0. {
-                p.fill(r, 10., bg);
+        }
+
+        for &(button, r) in &l.buttons {
+            let selected = button == Action::Tool(self.tool);
+            let hot = self.hover == Some(button) && self.enabled(button);
+            let save = button == Action::Save;
+            let fg = if save {
+                c.on_accent
+            } else if !self.enabled(button) {
+                c.dim.alpha(0.28)
+            } else {
+                c.text
+            };
+            if save {
+                p.fill(r, 12., if hot { c.accent.mix(c.text, 0.14) } else { c.accent });
+            } else if button == Action::Width(self.width) {
+                p.fill(r, 9.5, c.raised);
+            } else if hot {
+                p.fill(r, 10., c.glow);
+            }
+            if selected {
+                p.stroke(r.inset(1., 1.), 12., 2., c.accent);
             }
             if self.keyboard == Some(button) {
-                p.stroke(r, 10., 1.6, accent);
+                p.stroke(r.inset(3., 3.), 8., 1.5, fg);
             }
             match button {
-                Action::Tool(t) => {
-                    if r.w >= 90. && r.h >= 52. {
-                        tool_icon(p, t, r.offset(0., -10.), c);
-                        text(p, button.label(), rect(r.x, r.cy() + 3., r.w, 23.), 12., c, Align::Center, 550);
-                    } else {
-                        tool_icon(p, t, r, c);
+                Action::Tool(_) | Action::Save | Action::Open | Action::Copy => {
+                    let mut q = r.inset(11., 0.);
+                    let glyph = q.cut_left(18.);
+                    match button {
+                        Action::Tool(t) => tool_icon(p, t, glyph, if selected { c.accent } else { c.dim }),
+                        Action::Open => p.icon(g::FOLDER, glyph, 15., c.dim),
+                        Action::Copy => p.icon(g::COPY, glyph, 15., c.dim),
+                        _ => p.icon('\u{e74e}', glyph, 15., fg),
                     }
+                    q.cut_left(11.);
+                    let weight = if selected || save { 600 } else { 400 };
+                    let size = if p.measure(button.label(), 13., weight) > q.w { 12. } else { 13. };
+                    text(p, button.label(), q, size, fg, Align::Left, weight);
                 }
                 Action::Ink(i) => {
-                    let radius = (r.w * 0.5 - 5.).clamp(6., 10.);
+                    let radius = (r.w * 0.5 - 4.).clamp(5., 9.);
                     p.circle(r.cx(), r.cy(), radius, rgb(COLOURS[i]));
                     p.outline_ellipse(r.center(2. * radius, 2. * radius), 1., fg.alpha(0.19));
                     if self.ink == i {
-                        p.outline_ellipse(r.center(2. * radius + 6., 2. * radius + 6.), 2., accent);
+                        p.outline_ellipse(r.center(2. * radius + 5., 2. * radius + 5.), 1.6, c.accent);
                     }
                 }
                 Action::Width(i) => {
                     if self.tool == Tool::Text {
-                        text(p, &[18, 28, 44, 68][i].to_string(), r, 12., c, Align::Center, 600);
+                        text(p, &[18, 28, 44, 68][i].to_string(), r, 12., fg, Align::Center, 600);
                     } else {
-                        p.circle(r.cx(), r.cy(), SIZES[i] as f32 * 0.45 + 1., c);
+                        p.circle(r.cx(), r.cy(), SIZES[i] as f32 * 0.45 + 1., fg);
                     }
                 }
-                Action::Fit => text(p, &format!("{percent:.0}%"), r, 13., c, Align::Center, 550),
+                Action::Fit => text(p, &format!("{percent:.0}%"), r, 12.5, c.text, Align::Center, 600),
                 _ => {
                     let glyph = match button {
-                        Action::Open => g::FOLDER,
-                        Action::Copy => g::COPY,
-                        Action::Save => '\u{e74e}',
+                        Action::Close => g::CLOSE,
                         Action::Undo => '\u{e7a7}',
                         Action::Redo => '\u{e7a6}',
                         Action::Rotate => '\u{e7ad}',
                         Action::ZoomIn => g::ADD,
                         _ => '\u{e738}',
                     };
-                    if r.w > 55. {
-                        let size = 13.;
-                        let tw = p.measure(button.label(), size, 600).min(r.w - 35.);
-                        let x = r.cx() - (tw + 24.) * 0.5;
-                        p.icon(glyph, rect(x, r.y, 17., r.h), 16., c);
-                        text(p, button.label(), rect(x + 24., r.y, tw + 4., r.h), size, c, Align::Left, 600);
-                    } else {
-                        p.icon(glyph, r, 17., c);
-                    }
+                    p.icon(glyph, r, 14., if self.enabled(button) { c.dim } else { fg });
                 }
             }
         }
@@ -289,10 +334,7 @@ impl Editor {
                 _ => tr("Scroll to zoom. Hold Space and drag to pan.").into(),
             }
         };
-        let status = rect(canvas.x + 18., canvas.bottom() + 4., canvas.w - 36., 28.);
-        text(p, &hint, status, 12.5, if self.notice.is_some() { accent } else { secondary }, Align::Left, 450);
-        if self.tool == Tool::Crop {
-            text(p, tr("Crop"), rect(status.x, h - 48., 150., 36.), 14., fg, Align::Left, 600);
-        }
+        let status = rect(x + 4., l.card.bottom() + 2., l.card.w - 8., 30.);
+        text(p, &hint, status, 12.5, if self.notice.is_some() { c.accent } else { c.dim }, Align::Left, 400);
     }
 }

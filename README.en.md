@@ -67,6 +67,8 @@ Click the screenshot in the pill or choose **Edit image** from a picture’s men
 
 <p align="center"><img src="docs/images/editor-en.png" width="840" alt="Opal image editor with markup tools and a colour palette"></p>
 
+Choose a tool in the left sidebar. You can adjust colour and line thickness below the image. Double-click the title to maximise the window or restore its previous size.
+
 Use the pen or highlighter to mark details, add an arrow, rectangle, ellipse or text, or crop and rotate the picture. **Pixelate** turns a selected area into blocks. Crop out passwords and other secrets before sharing. Pixelation may leave sensitive text readable.
 
 | In the editor | Action |
