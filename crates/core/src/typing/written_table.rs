@@ -1,4 +1,8 @@
 use super::context;
+#[cfg(opal_packed)]
+use crate::packed::bytes as dictionary;
+#[cfg(not(opal_packed))]
+use std::include_bytes as dictionary;
 use std::sync::OnceLock;
 
 pub(super) struct Index {
@@ -12,7 +16,7 @@ impl Index {
         static EN: OnceLock<Index> = OnceLock::new();
         let slot = if en { &EN } else { &RU };
         slot.get_or_init(|| {
-            let data: &[u8] = if en { include_bytes!("en_written.bin") } else { include_bytes!("ru_written.bin") };
+            let data: &[u8] = if en { dictionary!("en_written.bin") } else { dictionary!("ru_written.bin") };
             let usage = context::words(en)
                 .iter()
                 .map(|w| {

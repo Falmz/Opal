@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.10
+
+### Русский
+
+**В быстрых настройках нажмите «Снимок».** Откроются шесть инструментов.
+
+- Скопируйте выбранную область или весь экран, распознайте текст, прочитайте QR-код или возьмите цвет пипеткой. Ссылка из QR-кода копируется без перехода по ней.
+- Для записи выделите область и выберите звук. Можно записывать без звука, со звуком компьютера или со звуком компьютера и микрофона. Нажмите **Остановить**, чтобы сохранить MP4 в папке **Видео → Opal**.
+- **Opal Typing** учитывает до четырёх предыдущих слов и их окончания, когда подбирает русское слово по первым двум или трём буквам. Модель встроена в EXE и работает без интернета.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.10/Opal.exe).
+
+### English
+
+**Select Screenshot in Quick Settings** to open six screen tools.
+
+- Copy a region or the full screen, extract text, read a QR code or pick a colour. Opal copies QR links without opening them.
+- To record, select an area and choose no sound, computer audio, or computer audio with the microphone. Click **Stop recording** to save an MP4 in **Videos → Opal**.
+- **Opal Typing** now uses up to four preceding words and recent word endings to suggest Russian words after two or three letters. The model runs offline and comes with the EXE.
+
+Update from **Settings → About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.10/Opal.exe).
+
 ## 0.7.9
 
 ### Русский

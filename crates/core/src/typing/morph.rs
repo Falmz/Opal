@@ -1,8 +1,12 @@
 //! Lookup by stem and paradigm, without expanding millions of word forms in memory.
 //! Each code describes a noun/adjective (class, gender or plural, case, animacy)
 //! or a verb (infinitive, past gender/number or person and number).
+#[cfg(opal_packed)]
+use crate::packed::text as dictionary;
 use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(not(opal_packed))]
+use std::include_str as dictionary;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
@@ -42,7 +46,7 @@ fn fold(s: &str) -> Cow<'_, str> {
 fn index() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
     INDEX.get_or_init(|| {
-        let mut lines = include_str!("forms.txt").lines();
+        let mut lines = dictionary!("forms.txt").lines();
         let mut patterns: Vec<Vec<Form>> = Vec::new();
         for line in lines.by_ref().take_while(|s| !s.is_empty()) {
             let pattern = line
@@ -152,7 +156,7 @@ pub(super) fn is_verb(word: &str) -> bool {
 
 pub(super) fn known(word: &str) -> bool {
     static OTHER: OnceLock<Vec<&str>> = OnceLock::new();
-    !word.is_ascii() && (!readings(word).is_empty() || OTHER.get_or_init(|| include_str!("protected.txt").lines().collect()).binary_search(&fold(word).as_ref()).is_ok())
+    !word.is_ascii() && (!readings(word).is_empty() || OTHER.get_or_init(|| dictionary!("protected.txt").lines().collect()).binary_search(&fold(word).as_ref()).is_ok())
 }
 
 fn verb_form(word: &str, target: u8) -> Option<String> {

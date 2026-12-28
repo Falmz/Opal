@@ -965,6 +965,13 @@ impl App {
                 self.dirty |= topic::STATS;
             }
             Msg::Copied(c) => self.copied(c),
+            Msg::CaptureStatus(title, body) => self.say(title, body),
+            Msg::CaptureForEdit(title, pixels) => {
+                self.say(title, tr("Copied. Save and draw"));
+                if let Some(t) = &mut self.st.toast {
+                    t.to = To::SaveAndDraw(std::sync::Arc::new(pixels));
+                }
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
@@ -2059,6 +2066,7 @@ impl App {
         // A draft in the calendar or tasks can outlive the panel where it was typed.
         let draft = [Field::Todo, Field::Agenda, Field::Timer, Field::Calendar, Field::Limits].iter().any(|&f| !self.st.draft(f).trim().is_empty());
         if self.waiting(Tick::Clean)
+            || crate::record::busy()
             || self.game
             || !self.covered.is_empty()
             || self.st.timer.is_some()
@@ -2256,6 +2264,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        crate::record::shutdown();
         self.screen_time();
         self.save();
         audio::stop_listening();

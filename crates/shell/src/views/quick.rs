@@ -2,6 +2,7 @@
 use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{rgb, Color};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
@@ -10,6 +11,8 @@ use std::rc::Rc;
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+const TOOL_ROW: f32 = 92.0;
+const TOOL_GAP: f32 = 8.0;
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -57,6 +60,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
+        Quick::Capture => PAD * 2.0 + 48.0 + TOOL_ROW * 3.0 + TOOL_GAP * 2.0,
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
@@ -69,6 +73,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
+        Quick::Capture => capture(ui, a),
         Quick::Tray => {
             let mut a = a;
             head(ui, &mut a, tr("Show on the bar"), None);
@@ -252,8 +257,8 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
             let dark = c.dark;
             Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
         }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
+        (g::PICTURE, tr("Screenshot"), None, Act::Open(What::Quick(Quick::Capture))),
+        (g::PICKER, tr("Colour picker"), None, Act::Capture(Capture::Picker)),
         (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
         (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
@@ -266,6 +271,68 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
             }
         }
         a.cut_top(8.0);
+    }
+}
+
+fn capture(ui: &mut Ui, mut a: Rect) {
+    head(ui, &mut a, tr("Screen tools"), None);
+    let height = ((a.h - TOOL_GAP * 2.0) / 3.0).max(0.0);
+    for tools in Capture::ALL.as_chunks::<2>().0 {
+        for (&tool, r) in tools.iter().zip(a.cut_top(height).columns(2, TOOL_GAP)) {
+            let c = ui.c;
+            let (light, dark) = match tool {
+                Capture::Region => (0x0071b4, 0x59c4ff),
+                Capture::Full => (0x7751cd, 0xba9fff),
+                Capture::Text => (0x09814b, 0x58db9a),
+                Capture::Qr => (0x976600, 0xffd454),
+                Capture::Picker => (0xc23b85, 0xff91cb),
+                Capture::Record => (0xd22f43, 0xff6779),
+            };
+            let accent = rgb(if c.dark { dark } else { light });
+            ui.p.fill(r, 16.0, c.card);
+            let icon = rect(r.cx() - 19.0, r.cy() - 30.0, 38.0, 38.0);
+            ui.p.fill(icon, 12.0, accent.alpha(0.13));
+            capture_icon(ui, tool, icon, accent);
+            ui.center(tool.label(), rect(r.x + 4.0, r.cy() + 13.0, r.w - 8.0, 19.0), 13.0, 600, c.text);
+            ui.spot(r, tool.label(), 16.0, Act::Capture(tool));
+        }
+        a.cut_top(TOOL_GAP);
+    }
+}
+
+fn capture_icon(ui: &Ui, tool: Capture, icon: Rect, accent: Color) {
+    let (x, y) = icon.center_point();
+    let block = |dx, dy, w, h| ui.p.fill(rect(x + dx, y + dy, w, h), 0.7, accent);
+    match tool {
+        Capture::Region => {
+            for dx in [-9.0, 7.0] {
+                for dy in [-9.0, 3.0] {
+                    block(dx, dy, 2.0, 6.0);
+                    block(if dx < 0.0 { dx } else { dx - 4.0 }, if dy < 0.0 { dy } else { dy + 4.0 }, 6.0, 2.0);
+                }
+            }
+        }
+        Capture::Full => {
+            ui.p.stroke(rect(x - 10.0, y - 8.0, 20.0, 13.5), 2.0, 1.8, accent);
+            block(-1.0, 5.5, 2.0, 3.0);
+            block(-5.0, 8.0, 10.0, 1.8);
+        }
+        Capture::Text => ui.p.icon(g::TEXT, icon, 21.0, accent),
+        Capture::Qr => {
+            for (dx, dy) in [(-9.0, -9.0), (2.0, -9.0), (-9.0, 2.0)] {
+                ui.p.stroke(rect(x + dx, y + dy, 7.0, 7.0), 1.0, 1.8, accent);
+                block(dx + 2.5, dy + 2.5, 2.0, 2.0);
+            }
+            block(1.0, 1.0, 5.0, 2.5);
+            block(1.0, 5.0, 2.5, 5.0);
+            block(5.0, 7.0, 5.0, 2.5);
+            block(7.5, 1.0, 2.5, 4.0);
+        }
+        Capture::Picker => ui.p.icon(g::PICKER, icon, 21.0, accent),
+        Capture::Record => {
+            ui.p.stroke(icon.center(20.0, 20.0), 10.0, 1.8, accent);
+            ui.p.circle(x, y, 5.5, accent);
+        }
     }
 }
 

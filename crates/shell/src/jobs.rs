@@ -38,6 +38,8 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
+    CaptureStatus(&'static str, &'static str),
+    CaptureForEdit(&'static str, Pixels),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -105,6 +107,27 @@ impl Link {
     pub fn awake(&self) {
         self.woken.store(false, SeqCst);
     }
+    /// The clipboard listener ignores our own writes. Send only captures
+    /// the user opted to remember through the normal screenshot preview.
+    pub fn copy_capture(&self, title: &'static str, clip: os::clipboard::Clip, history: bool) {
+        if !os::clipboard::write(self.host, &clip) {
+            self.send(Msg::CaptureStatus(title, tr("Could not copy to the clipboard")));
+            return;
+        }
+        let copied = Msg::CaptureStatus(title, tr("Copied to clipboard"));
+        if let os::clipboard::Clip::Image(p) = clip {
+            if let Some(item) = history.then(|| keep_picture(&p, None, true)).flatten() {
+                // Send the preview last so it takes precedence in the pill.
+                self.send(copied);
+                self.send(Msg::Copied(item));
+            } else {
+                // Only keep this frame in memory for the life of the toast.
+                self.send(Msg::CaptureForEdit(title, p));
+            }
+        } else {
+            self.send(copied);
+        }
+    }
     pub fn post<T: 'static>(&self, wrap: fn(T) -> Msg) -> Post<T> {
         let me = Mutex::new(self.clone());
         Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
@@ -154,13 +177,13 @@ pub fn clips(link: &Link) -> Sender<()> {
                 continue;
             }
             // Asked first: the program may be gone once its picture has been read.
-            let from = os::clipboard::owner_program().unwrap_or_default();
+            let shot = is_shot(&os::clipboard::owner_program().unwrap_or_default(), os::keys::since_snip());
             let plain = |kind| Some(Copied { kind, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Image(p) => keep_picture(&p, None, shot),
+                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), shot),
             });
             if let Some(c) = c {
                 link.send(Msg::Copied(c));
@@ -173,8 +196,7 @@ pub fn clips(link: &Link) -> Sender<()> {
 pub const BIG: u32 = 720;
 /// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
 /// folder of its own.
-fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
-    let shot = is_shot(from, os::keys::since_snip());
+fn keep_picture(p: &Pixels, png: Option<&[u8]>, shot: bool) -> Option<Copied> {
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
     let sum = p.bgra.as_chunks::<8>().0.iter().fold(p.w as u64 * 31 + p.h as u64, |h, c| (h.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(0x517c_c1b7_2722_0a95));

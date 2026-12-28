@@ -50,11 +50,38 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    Capture,
     Tray,
     Wifi,
     Bluetooth,
     Sound,
     Power,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    Region,
+    Full,
+    Text,
+    Qr,
+    Picker,
+    Record,
+}
+
+impl Capture {
+    pub const ALL: [Self; 6] = [Self::Region, Self::Full, Self::Text, Self::Qr, Self::Picker, Self::Record];
+
+    pub fn label(self) -> &'static str {
+        use smooth_core::i18n::tr;
+        match self {
+            Self::Region => tr("Region"),
+            Self::Full => tr("Full screen"),
+            Self::Text => tr("Text from screen"),
+            Self::Qr => tr("QR code"),
+            Self::Picker => tr("Colour picker"),
+            Self::Record => tr("Screen recording"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +230,7 @@ pub enum Act {
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
+    SaveAndDraw(std::sync::Weak<Pixels>),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -248,7 +276,7 @@ pub enum Act {
     LookForUpdate,
     Update,
     PostponeUpdate,
-    ColorPicker,
+    Capture(Capture),
     Quit,
     RestartExplorer,
 }
@@ -300,6 +328,7 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    SaveAndDraw(Arc<Pixels>),
 }
 
 /// What is known about new versions.

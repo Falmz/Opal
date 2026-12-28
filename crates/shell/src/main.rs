@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod bar_icons;
 mod battery;
+mod capture;
 mod clips;
 mod drop;
 mod guard;
@@ -13,6 +14,7 @@ mod jobs;
 mod layout;
 mod overlay;
 mod pick;
+mod record;
 mod render;
 mod search;
 mod state;
@@ -92,7 +94,7 @@ fn main() {
     let help = if i18n::russian() { HELP_RU } else { HELP };
     match first {
         "" | "--try" => run(first == "--try"),
-        "--typing-credits" => print!("{}", include_str!("../../core/src/typing/WORDS.md")),
+        "--typing-credits" => print!("{}\n{}", include_str!("../../core/src/typing/WORDS.md"), smooth_platform::screen::QR_NOTICE),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

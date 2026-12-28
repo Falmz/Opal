@@ -17,7 +17,7 @@ Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [Battery
 
 > **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`.
 
-[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
+[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Screen tools](#screen-tools) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
 
 ## Getting started
 
@@ -49,6 +49,18 @@ To check your devices without starting another bar, run this PowerShell command 
 .\Opal.exe --render batteryhub-live batteries.png
 ```
 
+<a name="screen-tools"></a>
+
+## Screen tools
+
+Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to copy a picture. With history off, click **Save and draw** in the notification to keep a PNG under **Pictures → Opal**. Press Esc to cancel area selection.
+
+- **Text from screen** uses Windows OCR. Select an area to copy its text. If recognition is unavailable, check the Windows language pack.
+- **QR code** copies the contents of a selected code. Links stay closed. **Colour picker** copies the colour of a pixel.
+- **Screen recording** lets you select an area and choose no sound, computer audio, or computer audio with the microphone. A floating timer includes **Stop recording**. The MP4 is saved under **Videos → Opal**.
+
+<p align="center"><img src="docs/images/screen-tools-en.png" width="390" alt="Six tools in the Screenshot menu"></p>
+
 ## Opal Typing
 
 Open **Settings → Opal Typing → Try it**, enter `руддщ` and press Enter to see “Hello”. Try “Thank you ” with a space at the end. The keyboard highlights likely next characters. Practice works with the module off and clears when you leave the page.
@@ -57,7 +69,7 @@ Open **Settings → Opal Typing → Try it**, enter `руддщ` and press Enter
 
 Turn on **Enable in apps** to use Opal Typing in compatible Windows editors. Use one autocorrect tool at a time.
 
-- Suggestions use the previous two words and common word combinations. Opal can offer a whole word after just two or three letters. Try “Can we book a fl” or “Нужно установить обн”. When several endings fit, Opal can offer the part they share. The [dictionaries and word statistics](crates/core/src/typing/WORDS.md) are built into the EXE.
+- Russian suggestions use up to four preceding words, the endings of the last two words and common word combinations. Opal can offer a whole word after just two or three letters. Try “Can we book a fl” or “Нужно установить обн”. When several endings fit, Opal can offer the part they share. The [dictionaries and word statistics](crates/core/src/typing/WORDS.md) are built into the EXE.
 - Under **Corrections**, toggle **Russian commas** and **Russian grammar** independently. Type “Мы подошли к окном” and press Space to get “к окну”. Opal uses an [offline OpenCorpora dictionary](crates/core/src/typing/WORDS.md) to inflect words. Check the result in ambiguous sentences.
 - **Space** checks spelling, spacing and keyboard layout. Install both Russian and English keyboards in Windows for automatic layout switching.
 - After two or three letters, Opal weighs possible words using the start of the sentence and nearby words. If several words fit, it may wait for another letter.

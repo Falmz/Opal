@@ -163,7 +163,13 @@ impl App {
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
-            Act::Edit(p) => self.draw_on(p),
+            Act::Edit(p) => self.draw_on(move || Some(p)),
+            Act::SaveAndDraw(p) => {
+                if let Some(p) = p.upgrade() {
+                    self.dismiss(0);
+                    self.draw_on(move || crate::capture::save(&p));
+                }
+            }
             Act::StashPin(id) => {
                 if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
                     i.pinned ^= true;
@@ -336,12 +342,7 @@ impl App {
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
-                let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
-                    if shot {
-                        // Our own panel should not be in the picture.
-                        std::thread::sleep(Duration::from_millis(350));
-                    }
                     util::open(&u);
                 });
             }
@@ -409,9 +410,12 @@ impl App {
                 }
                 self.close(true);
             }
-            Act::ColorPicker => {
-                self.close(false);
-                crate::pick::colour(&self.link);
+            Act::Capture(tool) => {
+                self.close(true);
+                if !self.run.hands_off {
+                    let retreat = self.motion.retreat().map_or(Duration::ZERO, |s| Duration::from_secs_f32(s.settle(0.001)));
+                    crate::capture::run(tool, &self.link, self.st.cfg.feeds.clipboard, retreat.max(self.motion.popover()));
+                }
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

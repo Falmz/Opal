@@ -372,12 +372,18 @@ impl App {
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
-    pub fn draw_on(&mut self, path: String) {
+    pub fn draw_on(&mut self, picture: impl FnOnce() -> Option<String> + Send + 'static) {
         self.expect();
         self.close(false);
         self.drop_shot();
+        let link = self.link.clone();
         util::thread("edit", move || {
-            apps::draw_on(&path);
+            let error = match picture() {
+                None => tr("Could not save the screenshot"),
+                Some(path) if !apps::draw_on(&path) => tr("Could not open an image editor"),
+                Some(_) => return,
+            };
+            link.send(crate::jobs::Msg::CaptureStatus(tr("Draw on it"), error));
         });
     }
 

@@ -1,5 +1,9 @@
 //! Offline word counts and conditional frequencies. Only a sorted ID range for
 //! the immediate left context is consulted. No history survives a request.
+#[cfg(opal_packed)]
+use crate::packed::text as dictionary;
+#[cfg(not(opal_packed))]
+use std::include_str as dictionary;
 use std::sync::OnceLock;
 
 #[derive(Copy, Clone)]
@@ -76,9 +80,9 @@ fn model(en: bool) -> &'static Model {
     static RU: OnceLock<Model> = OnceLock::new();
     static EN: OnceLock<Model> = OnceLock::new();
     if en {
-        EN.get_or_init(|| Model::load(include_str!("en_context.txt"), include_bytes!("en_context.bin")))
+        EN.get_or_init(|| Model::load(dictionary!("en_context.txt"), include_bytes!("en_context.bin")))
     } else {
-        RU.get_or_init(|| Model::load(include_str!("ru_context.txt"), include_bytes!("ru_context.bin")))
+        RU.get_or_init(|| Model::load(dictionary!("ru_context.txt"), include_bytes!("ru_context.bin")))
     }
 }
 

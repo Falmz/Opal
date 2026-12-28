@@ -51,6 +51,22 @@ Only the corrected training sentences contribute word counts. The two derived ta
 
 В [collocations.txt](collocations.txt) собраны русские и английские словосочетания, составленные для Opal. Перед вертикальной чертой записано одно или два слова, за ней — возможные продолжения. Программа учитывает только те варианты, которые начинаются с уже введённых букв.
 
+## Russian completion model / Модель подсказок для русского языка
+
+[ru_network.bin](ru_network.bin) contains information from [FineWeb2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) by Guilherme Penedo and colleagues, available under the [ODC Attribution License 1.0](https://opendatacommons.org/licenses/by/1-0/). The model learns to choose between words with the same first two or three letters using up to four preceding words. Only raw corpus text and the [Opal vocabulary](ru_context.txt) are used for training. Evaluation answers and user input are excluded.
+
+Download the [first Russian shard](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/resolve/af9c13333eb981300149d5ca60a8e9d659b276b9/data/rus_Cyrl/train/000_00000.parquet). From the repository root, run the [generator](../../../../tools/build_typing_network.py) with Rust, Python and DuckDB 2.0.1 installed.
+
+```sh
+python -B tools/build_typing_network.py /path/to/000_00000.parquet
+```
+
+DuckDB reads the first 630,000 rows on one thread in batches of 5,000. The generator fetches 250 rows at a time and sends each UTF-8 text followed by a newline to the [extractor](../../../../tools/extract_typing_network.rs). The [trainer](../../../../tools/train_typing_network.rs) reads the resulting word IDs from `words.dat`. The generator compiles both tools with `rustc --edition=2021 -O -C target-cpu=native -C codegen-units=1` and saves the fourth checkpoint (`large4.bin`) as `ru_network.bin`.
+
+Модель выбирает слово по двум или трём первым буквам и учитывает до четырёх предыдущих слов. Для обучения использованы словарь Opal и первые 630 000 записей из первого русского файла FineWeb2 (ODC-BY 1.0). Ответы проверочных заданий и ввод пользователей в обучение не входят.
+
+Чтобы повторить обучение, скачайте русский файл по ссылке выше, установите Rust, Python и DuckDB 2.0.1 и выполните команду из корня проекта. Генератор в один поток читает по 5 000 записей, передаёт тексты в UTF-8 по 250 записей и разделяет их переводом строки. Извлечённые номера слов попадают в `words.dat`. После четырёх проходов обучения генератор сохраняет веса из `large4.bin` в `ru_network.bin`. Эти инструменты нужны только для обучения.
+
 ## Written language / Письменная речь
 
 [Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia), 1 November 2023 snapshot, by Wikipedia contributors, via Wikimedia. Source material used under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

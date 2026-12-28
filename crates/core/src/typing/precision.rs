@@ -3,6 +3,9 @@
 use super::context;
 use crate::typing::{common_completion, completion};
 
+#[path = "network.rs"]
+mod network;
+
 const TREES: &[u8] = include_bytes!("rank.bin");
 
 // A tree is stored in preorder. Nodes have a u16 feature index, a u16
@@ -53,6 +56,7 @@ fn isolated_prior(en: bool, rank: u32) -> f32 {
 
 #[derive(Default)]
 struct Choice {
+    scores: Vec<(u32, f32)>,
     best: &'static str,
     top: f32,
     total: f32,
@@ -71,10 +75,15 @@ impl Choice {
         let standalone = before.trim().is_empty();
         let isolated = standalone && prefix.chars().count() < 4;
         let mut choice = Self::default();
+        let contextual = !en && !standalone && prefix.chars().count() < 4;
         super::signals::rows(before, prefix, |w, rank, features| {
             let p = probability(features);
             let odds = p / (1.00001 - p);
             let initial = prior(en, rank, standalone);
+            if contextual {
+                let smoothed = ((p + 0.001) / (1.001 - p) * initial.max(0.15)).ln();
+                choice.scores.push((rank, smoothed));
+            }
             let score = if isolated {
                 let support = (odds * initial).sqrt();
                 choice.breadth += support;
@@ -174,8 +183,19 @@ pub(in crate::typing) fn apply(rank: &super::Ranking, before: &str, prefix: &str
         return;
     }
 
-    let (style, opening) = register(before, rank);
-    conversational(rank, before, prefix, result, &choice, style, bias);
+    let register = register(before, rank);
+    short_choice(rank, before, prefix, result, &choice, register, bias);
+    if !en {
+        network::refine(before, prefix, result, &choice.scores, register, rank.recent, bias);
+    }
+}
+
+fn short_choice(rank: &super::Ranking, before: &str, prefix: &str, result: &mut String, choice: &Choice, (style, opening): (f32, f32), bias: f32) {
+    let en = prefix.is_ascii();
+    let len = prefix.chars().count();
+    let new = choice.best;
+    let confidence = choice.confidence() + bias;
+    conversational(rank, before, prefix, result, choice, style, bias);
 
     // Treat the dialogue and written models as independent votes. Give an
     // explicit combination priority over either statistical model.
