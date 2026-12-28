@@ -28,6 +28,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
+        Page::Typing => ('\u{E70F}', "Opal Typing"),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
@@ -45,8 +46,9 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(10.0);
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
+    let step = (nav.h / Page::ALL.len() as f32).min(40.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(step).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         // Keep a route to the reset button if the user has made their text invisible.
@@ -70,8 +72,11 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
+    if p == Page::Typing {
+        typing::header(ui, &mut head, &mut a);
+    }
+    ui.text(page(p).1, head, 20.0, 600, c.text);
     // Measure the page by laying it out without painting.
     let h = {
         let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
@@ -175,6 +180,8 @@ macro_rules! picks {
     };
 }
 
+mod typing;
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -197,6 +204,7 @@ fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     match p {
+        Page::Typing => typing::rows(l),
         Page::General => {
             l.section(tr("Basics"));
             l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl, "Русский" => Lang::Ru));

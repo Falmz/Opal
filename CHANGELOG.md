@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.4
+
+### Русский
+
+**В Opal появился Opal Typing.** Откройте **Настройки → Opal Typing → Проба**. Напишите `ghbdtn` и нажмите Enter, чтобы увидеть «Привет». Пробное поле работает даже при выключенном модуле.
+
+- Для работы в других приложениях включите **Включить в приложениях**. Если уже используете другой автокорректор, оставьте активным только один.
+- Opal исправляет опечатки, пробелы и раскладку, подсказывает слова и короткие фразы на русском и английском. Tab принимает подсказку, Esc скрывает её, двойной Shift отменяет или возвращает замену.
+- Настройте прозрачность, эффекты, свой словарь и исключения. Обработка локальная. Модуль и обучение по умолчанию выключены. Поддержка зависит от поля ввода Windows.
+
+[Скачать Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.4/Opal.exe) или обновиться в разделе **О программе**. Достаточно одного EXE.
+
+### English
+
+**Opal Typing is here.** Open **Settings → Opal Typing → Try it**, enter `руддщ` and press Enter to see “Hello”. Practice works even when the module is off.
+
+- Turn on **Enable in apps** for compatible Windows text fields. Use one autocorrect tool at a time.
+- Fix typos, spacing and keyboard layout mistakes. Complete English and Russian words and common phrases. Tab accepts a suggestion, Esc hides it and double Shift undoes or redoes a change.
+- Choose opacity and effects, add personal words and exclude apps. Processing stays local. Both the module and learning are off by default.
+
+[Download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.4/Opal.exe) or update from **About**. You only need one executable.
+
+[FrequencyWords · Hermit Dave · adapted lists · CC BY-SA 4.0](https://github.com/Falmz/smooth/blob/v0.7.4/crates/core/src/typing/WORDS.md)
+
 ## 0.7.3
 
 ### Русский

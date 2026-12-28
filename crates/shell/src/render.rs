@@ -130,6 +130,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "settings-typing" | "settings-typing-rules" | "settings-typing-hints" | "settings-typing-keys" | "settings-typing-personal" | "settings-typing-reset" => {
+            st.cfg.typing.enabled = true;
+            st.typing_pane = match name {
+                "settings-typing-rules" => TypingPane::Rules,
+                "settings-typing-hints" => TypingPane::Hints,
+                "settings-typing-keys" => TypingPane::Keys,
+                "settings-typing-personal" => TypingPane::Personal,
+                "settings-typing-reset" => TypingPane::ConfirmReset,
+                _ => TypingPane::Preview,
+            };
+            if st.typing_pane == TypingPane::Preview {
+                st.drafts.insert(Field::TypingDemo, TextBox::new(sample("tha", "спас")));
+                st.field = Some(Field::TypingDemo);
+                st.preview_typing();
+            } else if matches!(st.typing_pane, TypingPane::Personal | TypingPane::ConfirmReset) {
+                st.cfg.typing.add_word("Opal");
+                st.cfg.typing.add_word("BatteryHub");
+                st.cfg.typing.add_exclusion("Game.exe");
+            }
+            What::Settings(Page::Typing)
+        }
         "apps" | "settings-icons" => {
             // Use built-in desktop icons where demo app IDs may not be installed.
             for (index, path) in

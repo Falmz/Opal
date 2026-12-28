@@ -81,13 +81,27 @@ pub enum Page {
     Search,
     Alerts,
     Keys,
+    Typing,
     Ai,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Colors, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Colors, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Typing, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypingPane {
+    #[default]
+    Preview,
+    Rules,
+    Hints,
+    Keys,
+    Personal,
+    Entries(Field, usize),
+    ConfirmReset,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +127,9 @@ pub enum Field {
     Name,
     Font,
     Hex,
+    TypingDemo,
+    TypingWord,
+    TypingExcluded,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -129,6 +146,9 @@ pub enum Slide {
     IconTransparency,
     Channel(usize),
     IconSize,
+    TypingSensitivity,
+    TypingDelay,
+    TypingOpacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +216,7 @@ pub enum Act {
     EventDelete(usize),
     Field(Field),
     Submit(Field),
+    TypingPane(TypingPane),
     Slide(Slide),
     Result(usize),
     Session(Session),
@@ -426,6 +447,10 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    pub typing_pane: TypingPane,
+    pub typing_keys: Vec<(char, f32)>,
+    pub typing_result: String,
+    typing_demo: Option<smooth_core::typing::Engine>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -515,6 +540,10 @@ impl State {
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
+            typing_pane: TypingPane::default(),
+            typing_keys: Vec::new(),
+            typing_result: String::new(),
+            typing_demo: None,
             field: None,
             results: vec![],
             clips: vec![],
@@ -546,6 +575,48 @@ impl State {
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
     }
+
+    /// The practice field is completely separate from typing in other programs.
+    /// Nothing typed here is added to the dictionary or sent to the system.
+    pub fn preview_typing(&mut self) {
+        self.typing_keys.clear();
+        self.typing_result.clear();
+        let text = self.draft(Field::TypingDemo).to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let engine = self.typing_demo.get_or_insert_default();
+        let cfg = &self.cfg.typing;
+        let next = engine.predict(&text, cfg);
+        self.typing_keys = next.keys;
+        if cfg.suggestions && !next.rest.is_empty() {
+            self.typing_result = text + &next.rest;
+        } else if let Some(fix) = engine.correct(&text, cfg) {
+            if let Some(prefix) = text.strip_suffix(&fix.original) {
+                self.typing_result = prefix.to_string() + &fix.replacement;
+            }
+        }
+        if self.typing_result.chars().count() > 2000 {
+            self.typing_result.clear();
+        }
+    }
+
+    pub fn submit_typing_demo(&mut self) {
+        if !self.typing_result.is_empty() {
+            self.drafts.entry(Field::TypingDemo).or_default().set(&self.typing_result);
+            self.preview_typing();
+        }
+    }
+
+    pub fn clear_typing_demo(&mut self) {
+        for f in [Field::TypingDemo, Field::TypingWord, Field::TypingExcluded] {
+            self.drafts.remove(&f);
+        }
+        self.typing_result.clear();
+        self.typing_keys.clear();
+        self.typing_pane = TypingPane::Preview;
+    }
+
     pub fn selected_color(&self) -> Color {
         self.pal.get(self.color_key).unwrap_or(self.pal.accent)
     }
@@ -683,6 +754,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typing_practice_stays_local_with_the_service_off() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::Ru, accent: None });
+        let saved = st.cfg.clone();
+        st.drafts.insert(Field::TypingDemo, TextBox::new("Спас"));
+        st.preview_typing();
+        assert_eq!(st.typing_result, "Спасибо");
+        assert!(!st.typing_keys.is_empty());
+        st.submit_typing_demo();
+        assert_eq!(st.draft(Field::TypingDemo), "Спасибо");
+        st.drafts.insert(Field::TypingDemo, TextBox::new("ghbdtn"));
+        st.preview_typing();
+        st.submit_typing_demo();
+        assert_eq!(st.draft(Field::TypingDemo).to_lowercase(), "привет");
+        st.drafts.insert(Field::TypingWord, TextBox::new("Opal"));
+        st.clear_typing_demo();
+        assert!(st.typing_result.is_empty() && st.typing_keys.is_empty());
+        assert!(st.draft(Field::TypingDemo).is_empty() && st.draft(Field::TypingWord).is_empty());
+        assert_eq!(st.cfg, saved);
+    }
+
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });

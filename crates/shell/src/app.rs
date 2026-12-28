@@ -877,6 +877,11 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::LearnedWord(word) => self.set(|c| {
+                if c.typing.enabled && c.typing.learn {
+                    c.typing.add_word(&word);
+                }
+            }),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1159,6 +1164,7 @@ impl App {
         let engine = self.st.engine_accents.get(&self.st.main).copied();
         self.st.pal = cfg.look.palette(dark, self.st.accent, engine, sys.accent);
         self.st.sync_color();
+        crate::typing::palette(self.st.pal, self.motion.reduced);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1260,6 +1266,7 @@ impl App {
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
+                crate::typing::stop();
                 keys::stop();
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -1267,6 +1274,15 @@ impl App {
         }
         self.wallpaper();
         self.look_around();
+    }
+
+    fn typing(&self) {
+        let c = &self.st.cfg;
+        if c.typing.enabled && !self.run.trial && !self.run.hands_off && !self.game {
+            crate::typing::configure(&c.typing, &c.games.exes, self.st.pal, self.motion.reduced, self.link.post(Msg::LearnedWord));
+        } else {
+            crate::typing::stop();
+        }
     }
 
     /// Hide the taskbar, take the keys: whatever the settings say.
@@ -1279,7 +1295,8 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        self.typing();
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips || self.st.cfg.typing.enabled) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1414,6 +1431,7 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
+                crate::typing::stop();
                 keys::stop();
             } else {
                 self.take_over();
@@ -1577,6 +1595,9 @@ impl App {
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Settings(Page::Typing)) {
+            self.st.clear_typing_demo();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1677,6 +1698,9 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        if matches!(p.what, What::Settings(Page::Typing)) {
+            self.st.clear_typing_demo();
+        }
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
@@ -2147,9 +2171,17 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
-        if g(&was) != g(&now) {
+        if was.typing != now.typing {
+            if was.typing.dictionary != now.typing.dictionary && self.st.typing_pane == TypingPane::ConfirmReset {
+                self.st.typing_pane = TypingPane::Personal;
+            }
+            self.st.preview_typing();
+        }
+        if g(&was) != g(&now) || was.typing.enabled != now.typing.enabled {
             self.take_over();
             self.look_around();
+        } else if was.typing != now.typing || was.games.exes != now.games.exes {
+            self.typing();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
@@ -2227,6 +2259,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        crate::typing::stop();
         keys::stop();
         tray::stop();
         self.screens.clear();

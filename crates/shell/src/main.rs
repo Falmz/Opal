@@ -18,6 +18,8 @@ mod search;
 mod state;
 mod surface;
 mod take;
+mod typing;
+mod typing_fx;
 mod ui;
 mod uia;
 mod update;
@@ -39,6 +41,7 @@ const HELP: &str = "Opal [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
+  --typing-credits  FrequencyWords (CC BY-SA 4.0)
   --version";
 
 const HELP_RU: &str = "Opal [параметр]
@@ -49,6 +52,7 @@ const HELP_RU: &str = "Opal [параметр]
   --restore        вернуть панель задач Windows
   --install        установить программу и создать ярлык
   --uninstall      удалить установленную копию
+  --typing-credits  источники словарей и лицензия
   --version        показать версию";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -58,7 +62,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -78,6 +82,7 @@ fn main() {
     let help = if i18n::russian() { HELP_RU } else { HELP };
     match first {
         "" | "--try" => run(first == "--try"),
+        "--typing-credits" => print!("{}", include_str!("../../core/src/typing/WORDS.md")),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

@@ -540,6 +540,9 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::TypingSensitivity => self.set(|c| c.typing.sensitivity = (100.0 * v).round() as u8),
+            Slide::TypingDelay => self.set(|c| c.typing.delay_ms = (5.0 + 495.0 * v).round() as u16),
+            Slide::TypingOpacity => self.set(|c| c.typing.opacity = (30.0 + 70.0 * v).round() as u8),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::PanelTransparency => self.set(|c| c.bar.panel_opacity = (100.0 - (100.0 * v).round()) / 100.0),
             Slide::IconTransparency => self.set(|c| c.bar.icon_opacity = (100.0 - (100.0 * v).round()) / 100.0),
@@ -732,6 +735,7 @@ impl App {
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
+            Field::TypingDemo => self.st.preview_typing(),
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),

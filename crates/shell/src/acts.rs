@@ -361,6 +361,11 @@ impl App {
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
             }
+            Act::TypingPane(p) => {
+                self.set_field(None);
+                self.st.typing_pane = p;
+                self.dirty |= topic::VIEW;
+            }
             Act::Set(f) => self.set(|c| f(c)),
             Act::SelectColor(key) => {
                 self.set_field(None);
@@ -601,6 +606,21 @@ impl App {
                     });
                 } else if !from.is_empty() {
                     self.say(tr("There is no such file"), &from);
+                }
+            }
+            Field::TypingDemo => {
+                self.st.submit_typing_demo();
+                self.dirty |= topic::EDIT;
+            }
+            Field::TypingWord | Field::TypingExcluded => {
+                let mut added = false;
+                self.set(|c| {
+                    added = if f == Field::TypingWord { c.typing.add_word(&text) } else { c.typing.add_exclusion(&text) };
+                });
+                if added {
+                    clear(self);
+                } else {
+                    self.say(if f == Field::TypingWord { tr("Enter a new word") } else { tr("Enter a new app name") }, "");
                 }
             }
             Field::Name | Field::Font | Field::Github | Field::Hex => self.set_field(None),

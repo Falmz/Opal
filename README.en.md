@@ -17,7 +17,7 @@ Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [Battery
 
 > **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`.
 
-[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
+[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
 
 ## Getting started
 
@@ -48,6 +48,23 @@ To check your devices without starting another bar, run this PowerShell command 
 ```powershell
 .\Opal.exe --render batteryhub-live batteries.png
 ```
+
+## Opal Typing
+
+Open **Settings → Opal Typing → Try it**, enter `руддщ` and press Enter to see “Hello”. Try “Thank you ” with a space at the end. The keyboard highlights likely next characters. Practice works with the module off and clears when you leave the page.
+
+<p align="center"><img src="docs/images/typing-en.png" width="760" alt="Opal Typing practice field and keyboard highlighting likely next letters"></p>
+
+Turn on **Enable in apps** to use Opal Typing in compatible Windows editors. Use one autocorrect tool at a time.
+
+- **Space** checks spelling, spacing and keyboard layout. Install both Russian and English keyboards in Windows for automatic layout switching.
+- **Tab** accepts a suggestion beside the caret. You can choose Right Arrow or Right Alt instead. **Esc** hides the suggestion. Enable **Confirm corrections** to review each change first.
+- **Double Shift** undoes or redoes the last correction while the caret remains in place. In **Controls**, you can enable undo with Backspace and switch layouts by tapping Ctrl.
+- In **Suggestions**, adjust opacity and choose from four effects. Colours follow Opal’s theme, including Wallpaper Engine colours. Eco mode disables animations.
+
+Processing stays on your PC. Opal looks at a short passage before the caret. The dictionaries and common phrases cover a limited vocabulary. Opal skips recognised password fields and games, and skips changes when it cannot verify the editor or cursor. Enter checks a line break in standard Windows multiline edit fields. Opal never presses Enter to send a message.
+
+The module and learning are off by default. When learning is on, undoing the same correction twice adds the original word to your dictionary. Personal words and excluded application names are stored in local settings. Manage them under **Dictionary**. [Word list sources and CC BY-SA 4.0 licence](crates/core/src/typing/WORDS.md).
 
 ## Colours and icons
 

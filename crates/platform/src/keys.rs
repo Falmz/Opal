@@ -217,7 +217,77 @@ thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
 
-const OURS: usize = 0x534d_4f4f;
+/// Typing receives commands and "something changed", never letters, scan codes or a key stream.
+/// The worker checks the focused editor after Windows has processed the change.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gesture {
+    Changed,
+    Space,
+    Enter,
+    Tab,
+    Right,
+    RightAlt,
+    Back,
+    Undo,
+    Switch,
+    Reset,
+}
+
+static GESTURES: std::sync::OnceLock<fn(Gesture) -> bool> = std::sync::OnceLock::new();
+pub static TYPING: AtomicBool = AtomicBool::new(false);
+
+pub fn gestures(f: fn(Gesture) -> bool) {
+    let _ = GESTURES.set(f);
+}
+
+#[derive(Default)]
+struct Taps {
+    modifier: Option<(VIRTUAL_KEY, u64)>,
+    shift: Option<u64>,
+}
+
+impl Taps {
+    fn gesture(&mut self, v: VIRTUAL_KEY, down: bool, held: Held, now: u64) -> Option<Gesture> {
+        use Gesture::*;
+        let shift = matches!(v, VK_LSHIFT | VK_RSHIFT | VK_SHIFT);
+        let ctrl = matches!(v, VK_LCONTROL | VK_RCONTROL | VK_CONTROL);
+        if !down {
+            if (shift || ctrl) && self.modifier.take().is_some_and(|(key, t)| key == v && now.saturating_sub(t) < 280) {
+                if ctrl {
+                    return Some(Switch);
+                }
+                if self.shift.take().is_some_and(|t| now.saturating_sub(t) <= 460) {
+                    return Some(Undo);
+                }
+                self.shift = Some(now);
+            }
+            return None;
+        }
+        let chord = held.win || held.alt || held.ctrl || held.shift;
+        self.modifier = ((shift || ctrl) && !chord).then_some((v, now));
+        if !shift || chord {
+            self.shift = None;
+        }
+        if (shift || ctrl) && !chord {
+            return None;
+        }
+        Some(match v {
+            VK_RMENU if !chord => RightAlt,
+            _ if held.ctrl || held.alt || held.win => Reset,
+            VK_BACK if !chord => Back,
+            VK_TAB if !chord => Tab,
+            VK_RIGHT if !chord => Right,
+            VK_RETURN => Enter,
+            VK_SPACE => Space,
+            _ if matches!(v.0, 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xe2) => Changed,
+            _ => Reset,
+        })
+    }
+}
+
+thread_local!(static TAPS: RefCell<Taps> = RefCell::new(Taps::default()));
+
+pub const OURS: usize = 0x534d_4f4f;
 
 fn mask_key() {
     const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
@@ -261,7 +331,21 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
-                    let v = m.step(k.vkCode as u16, down, &on);
+                    let key = v;
+                    let i = k.vkCode as usize & 255;
+                    let repeat = m.down[i] && m.eaten[i] && down;
+                    let mut v = m.step(k.vkCode as u16, down, &on);
+                    if TYPING.load(Relaxed) && !k.flags.contains(LLKHF_INJECTED) {
+                        let mods = Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) };
+                        let g = TAPS.with_borrow_mut(|t| t.gesture(key, down, mods, GetTickCount64()));
+                        if let (Some(g), Some(send)) = (g, GESTURES.get()) {
+                            let consumed = send(if on.switching || v.swallow { Gesture::Reset } else { g });
+                            if down && (consumed || repeat) {
+                                m.eaten[i] = true;
+                                v.swallow = true;
+                            }
+                        }
+                    }
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
@@ -327,6 +411,26 @@ mod tests {
     const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
+    }
+
+    #[test]
+    fn typing_commands_never_activate_from_shortcuts_or_held_modifiers() {
+        let mut t = Taps::default();
+        let held = |ctrl| Held { win: false, alt: false, shift: false, ctrl };
+        assert_eq!(t.gesture(VK_LCONTROL, true, held(false), 1), None);
+        assert_eq!(t.gesture(VK_C, true, held(true), 5), Some(Gesture::Reset));
+        assert_eq!(t.gesture(VK_LCONTROL, false, held(true), 20), None);
+        t.gesture(VK_LCONTROL, true, held(false), 100);
+        assert_eq!(t.gesture(VK_LCONTROL, false, held(true), 520), None);
+        t.gesture(VK_LCONTROL, true, held(false), 600);
+        assert_eq!(t.gesture(VK_LCONTROL, false, held(true), 680), Some(Gesture::Switch));
+        t.gesture(VK_LSHIFT, true, held(false), 700);
+        assert_eq!(t.gesture(VK_LSHIFT, false, held(false), 730), None);
+        t.gesture(VK_LSHIFT, true, held(false), 820);
+        assert_eq!(t.gesture(VK_LSHIFT, false, held(false), 850), Some(Gesture::Undo));
+        assert_eq!(t.gesture(VK_TAB, true, held(true), 870), Some(Gesture::Reset));
+        assert_eq!(t.gesture(VK_TAB, true, held(false), 950), Some(Gesture::Tab));
+        assert_eq!(t.gesture(VK_A, true, held(false), 960), t.gesture(VK_Z, true, held(false), 970));
     }
     const LWIN: u16 = VK_LWIN.0;
     const ALT: u16 = VK_LMENU.0;

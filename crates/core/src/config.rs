@@ -15,6 +15,9 @@ macro_rules! choice {
     };
 }
 
+mod typing;
+pub use typing::{Typing, TypingAccept, TypingEffect};
+
 choice!(Edge { Bottom, Top });
 choice!(IconStyle { Original, Smooth, Wallpaper, Accent });
 choice!(
@@ -154,6 +157,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub typing: Typing,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -512,7 +516,9 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            typing: section(&t, "typing"),
         };
+        c.typing.normalize_lists();
         c.repair();
         c
     }
@@ -533,6 +539,9 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.typing.opacity = self.typing.opacity.clamp(30, 100);
+        self.typing.sensitivity = self.typing.sensitivity.min(100);
+        self.typing.delay_ms = self.typing.delay_ms.clamp(5, 500);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
