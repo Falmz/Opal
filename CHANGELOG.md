@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.5
+
+### Русский
+
+**Исправили Opal Typing в браузерах на Chromium.** Редакторы чатов часто ставят неразрывный пробел и с задержкой сообщают о выделении текста. Теперь Opal учитывает такие пробелы, дожидается подтверждения выделения и ограничивает проверку текущим полем.
+
+- Исправления работают и в редактируемых блоках страниц. Если курсор сдвинулся или вы продолжили печатать, Opal пропустит устаревшую замену.
+- В **Настройки → Opal Typing** проверьте, что включена опция **Включить в приложениях**. Для проверки наберите `ghbdtn` и нажмите пробел в пустом поле сообщения. Отправлять сообщение не нужно.
+- Поддержка зависит от того, какие возможности редактирования приложение предоставляет Windows. Пароли, выделенный текст и поля только для чтения пропускаются.
+
+[Скачать Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.5/Opal.exe) или обновиться в разделе **О программе**.
+
+### English
+
+**Fixed Opal Typing in Chromium browsers.** Chat editors often insert a non-breaking space or report text selections with a delay. Opal now handles those spaces, waits for selection confirmation and limits the check to the current field.
+
+- Corrections also work in editable blocks on web pages. Opal skips stale changes when you move the caret or keep typing.
+- Check **Settings → Opal Typing → Enable in apps**. Try typing `ghbdtn` followed by a space in an empty message field. You do not need to send the message.
+- Support depends on the editing features an app exposes to Windows. Opal skips recognised password fields, selections and read-only controls.
+
+[Download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.5/Opal.exe) or update from **About**.
+
+[FrequencyWords · Hermit Dave · adapted lists · CC BY-SA 4.0](https://github.com/Falmz/smooth/blob/v0.7.5/crates/core/src/typing/WORDS.md)
+
 ## 0.7.4
 
 ### Русский

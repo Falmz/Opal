@@ -195,7 +195,7 @@ pub struct Editor {
 pub struct Snapshot {
     pub target: Target,
     pub text: String,
-    pub caret: Rect,
+    pub caret: Option<Rect>,
     at: At,
 }
 
@@ -210,19 +210,24 @@ impl Snapshot {
     }
 
     pub fn moved(&self) -> bool {
-        (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }) || native_caret(self.target).is_some_and(|c| c != self.caret)
+        (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }) || self.caret.zip(native_caret(self.target)).is_some_and(|(a, b)| a != b)
+    }
+
+    pub fn same_field(&self, other: &Self, editor: &Editor) -> bool {
+        self.target == other.target
+            && match (&self.at, &other.at) {
+                (At::Edit(_), At::Edit(_)) => true,
+                (At::Range(a, _), At::Range(b, _)) => unsafe { editor.automation.as_ref().is_some_and(|ui| ui.CompareElements(a, b).is_ok_and(|v| v.as_bool())) },
+                _ => false,
+            }
     }
 
     pub fn same(&self, other: &Self, editor: &Editor) -> bool {
-        self.target == other.target
-            && self.text == other.text
-            && self.caret == other.caret
+        self.text == other.text
+            && self.same_field(other, editor)
             && match (&self.at, &other.at) {
                 (At::Edit(a), At::Edit(b)) => a == b,
-                (At::Range(a, x), At::Range(b, y)) => unsafe {
-                    editor.automation.as_ref().is_some_and(|ui| ui.CompareElements(a, b).is_ok_and(|v| v.as_bool()))
-                        && x.CompareEndpoints(TextPatternRangeEndpoint_End, y, TextPatternRangeEndpoint_End).ok() == Some(0)
-                },
+                (At::Range(_, x), At::Range(_, y)) => unsafe { x.CompareEndpoints(TextPatternRangeEndpoint_End, y, TextPatternRangeEndpoint_End).ok() == Some(0) },
                 _ => false,
             }
     }
@@ -233,8 +238,10 @@ impl Editor {
         unsafe {
             let automation: Option<IUIAutomation> = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok();
             if let Some(ui) = automation.as_ref().and_then(|u| u.cast::<IUIAutomation2>().ok()) {
-                let _ = ui.SetConnectionTimeout(250);
-                let _ = ui.SetTransactionTimeout(150);
+                // Chromium can take several hundred ms to initialise a text provider or
+                // acknowledge the first selection. This is a worker, never the hook thread.
+                let _ = ui.SetConnectionTimeout(700);
+                let _ = ui.SetTransactionTimeout(650);
             }
             Self { automation }
         }
@@ -248,7 +255,7 @@ impl Editor {
         let class = class(h);
         let (text, caret, at) = if class == "edit" {
             let (pos, text) = classic(h)?;
-            (text, native_caret(target)?, At::Edit(pos))
+            (text, native_caret(target), At::Edit(pos))
         } else {
             if class.starts_with("richedit") && protected(h) {
                 return None;
@@ -258,7 +265,7 @@ impl Editor {
         (Target::current()? == target).then_some(Snapshot { target, text, caret, at })
     }
 
-    fn accessible(&self, target: Target) -> Option<(String, Rect, At)> {
+    fn accessible(&self, target: Target) -> Option<(String, Option<Rect>, At)> {
         use TextPatternRangeEndpoint_End as End;
         use TextPatternRangeEndpoint_Start as Start;
         unsafe {
@@ -268,7 +275,7 @@ impl Editor {
                 || !el.CurrentHasKeyboardFocus().ok()?.as_bool()
                 || !el.CurrentIsEnabled().ok()?.as_bool()
                 || el.CurrentProcessId().ok()? as u32 != wins::pid(hwnd(target.focus))
-                || ![UIA_EditControlTypeId, UIA_DocumentControlTypeId].contains(&el.CurrentControlType().ok()?)
+                || ![UIA_EditControlTypeId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId].contains(&el.CurrentControlType().ok()?)
             {
                 return None;
             }
@@ -315,17 +322,34 @@ impl Editor {
             if writable != Some(true) {
                 return None;
             }
-            let after = range.Clone().ok()?;
-            if after.MoveEndpointByUnit(End, TextUnit_Character, 1).ok()? == 1 && after.GetText(2).ok()?.first().is_some_and(|&c| !allows_after(c)) {
-                return None;
+            // Chromium exposes editable divs as writable groups. A TextPattern range can
+            // walk out of an input and across the *whole page*, even into other fields.
+            // Never call GetText on the unbounded range. Keep the actual caret for writes.
+            let field = pattern.DocumentRange().ok()?;
+            if range.CompareEndpoints(End, &field, End).ok()? < 0 {
+                let after = range.Clone().ok()?;
+                if after.MoveEndpointByUnit(End, TextUnit_Character, 1).ok()? == 1 {
+                    if after.CompareEndpoints(End, &field, End).ok()? > 0 {
+                        after.MoveEndpointByRange(End, &field, End).ok()?;
+                    }
+                    if after.GetText(2).ok()?.first().is_some_and(|&c| !allows_after(c)) {
+                        return None;
+                    }
+                }
             }
             let prev = range.Clone().ok()?;
             prev.MoveEndpointByUnit(Start, TextUnit_Character, -(LIMIT as i32)).ok()?;
+            if prev.CompareEndpoints(Start, &field, Start).ok()? < 0 {
+                prev.MoveEndpointByRange(Start, &field, Start).ok()?;
+            }
+            if prev.CompareEndpoints(End, &field, End).ok()? > 0 {
+                prev.MoveEndpointByRange(End, &field, End).ok()?;
+            }
             let value = prev.GetText(2 * LIMIT as i32 + 1).ok()?;
             if value.len() > LIMIT * 2 {
                 return None;
             }
-            let caret = native_caret(target).or_else(|| rect(&range, false)).or_else(|| rect(&prev, true))?;
+            let caret = native_caret(target).or_else(|| rect(&range, false)).or_else(|| rect(&prev, true));
             Some((value.to_string(), caret, At::Range(el, range)))
         }
     }
@@ -390,16 +414,27 @@ impl Editor {
                 if !valid() {
                     return None;
                 }
-                range.Select().ok()?;
+                let requested = range.Select().is_ok();
                 let selected = || {
                     let check = pattern.GetSelection().ok()?;
                     let same = check.Length().ok()? == 1 && check.GetElement(0).ok()?.Compare(&range).ok()?.as_bool() && check.GetElement(0).ok()?.GetText(201).ok()? == from;
                     Some(same)
                 };
-                if selected() == Some(true) && valid() {
-                    let sent = SendInput(&inputs, size_of::<INPUT>() as i32) as usize;
-                    if sent > 0 {
-                        return (sent == inputs.len()).then_some(());
+                // Chromium acknowledges Select before publishing the new selection.
+                // Wait only on the worker, and only while this exact edit still owns focus.
+                for delay in [0, 5, 10, 15, 20, 30, 40, 50] {
+                    if delay > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    if !valid() {
+                        break;
+                    }
+                    if requested && selected() == Some(true) && valid() {
+                        let sent = SendInput(&inputs, size_of::<INPUT>() as i32) as usize;
+                        if sent > 0 {
+                            return (sent == inputs.len()).then_some(());
+                        }
+                        break;
                     }
                 }
                 if Target::current() == Some(old.target) && el.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()) && selected() == Some(true) {
@@ -534,6 +569,14 @@ mod tests {
         }
         assert_eq!(rx.try_recv().unwrap(), "првиет");
         assert!(rx.try_recv().is_err());
+        for gap in ['\u{a0}', '\u{202f}'] {
+            let original = format!("првиет{gap}");
+            field.put(&original);
+            worker.handle(act(Gesture::Space));
+            assert_eq!(field.text(), format!("Привет{gap}"));
+            worker.handle(act(Gesture::Undo));
+            assert_eq!(field.text(), original);
+        }
         field.put("Я е знаю ");
         worker.handle(act(Gesture::Space));
         assert_eq!(field.text(), "Я не знаю ");
@@ -564,3 +607,7 @@ mod tests {
         assert_eq!(field.text(), "I will receive ");
     }
 }
+
+#[cfg(test)]
+#[path = "browser_test.rs"]
+mod browser_test;

@@ -148,7 +148,7 @@ fn delimiter(text: &str, g: Gesture, enter: bool) -> Option<(&str, &str)> {
     let mark = match g {
         Gesture::Enter if enter && text.ends_with("\r\n") => "\r\n",
         Gesture::Enter if enter && text.ends_with(['\r', '\n']) => &text[text.len() - 1..],
-        Gesture::Space if text.ends_with(' ') => " ",
+        Gesture::Space if text.ends_with([' ', '\u{a0}', '\u{202f}']) => &text[text.char_indices().next_back()?.0..],
         Gesture::Changed if text.ends_with(['.', ',', '!', '?', ':', ';']) => &text[text.len() - 1..],
         _ => return None,
     };
@@ -273,7 +273,31 @@ impl Worker {
         if (a.gesture == Gesture::Enter && !cfg.on_enter) || (a.gesture == Gesture::Switch && !cfg.ctrl_switch) {
             return;
         }
-        let Some(snapshot) = self.editor.read(target, cfg, &self.options.games) else { return };
+        let Some(mut snapshot) = self.editor.read(target, cfg, &self.options.games) else { return };
+        if a.gesture == Gesture::Space {
+            // Accessibility updates can lag the physical key. Only accept the very same
+            // field with the original prefix and exactly one new space at the caret.
+            for delay in [12, 22, 32] {
+                if snapshot.text.ends_with(char::is_whitespace) || !fresh(a.seq) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(delay));
+                if !fresh(a.seq) {
+                    return;
+                }
+                let Some(next) = self.editor.read(target, cfg, &self.options.games) else { return };
+                if !next.same_field(&snapshot, &self.editor) {
+                    return;
+                }
+                if next.text != snapshot.text {
+                    if delimiter(&next.text, Gesture::Space, false).is_none_or(|(prefix, _)| prefix != snapshot.text) {
+                        return;
+                    }
+                    snapshot = next;
+                    break;
+                }
+            }
+        }
         if !fresh(a.seq) {
             return;
         }
@@ -318,8 +342,9 @@ impl Worker {
             TypingAccept::RightAlt => Gesture::RightAlt,
         };
         let target = snapshot.target;
-        let below = !change.from.is_empty() || snapshot.text.ends_with(' ');
-        self.fx.show(target.owner, snapshot.caret, below, change.label(), opt.cfg.accept, opt.pal, opt.cfg.eco || opt.reduced, opt.cfg.opacity);
+        let Some(caret) = snapshot.caret else { return };
+        let below = !change.from.is_empty() || snapshot.text.ends_with(char::is_whitespace);
+        self.fx.show(target.owner, caret, below, change.label(), opt.cfg.accept, opt.pal, opt.cfg.eco || opt.reduced, opt.cfg.opacity);
         self.pending = Some(Step { snapshot, change, created: Instant::now(), redo: false });
         if let Ok(mut lock) = ROUTE.lock() {
             if let Some(r) = lock.as_mut().filter(|r| fresh(seq) && Arc::ptr_eq(&r.effects, &self.fx)) {
@@ -343,24 +368,39 @@ impl Worker {
         if let Some(layout) = change.layout.filter(|_| fresh(seq)) {
             target.switch(layout);
         }
-        let [x, y, _, b] = snapshot.caret;
-        let span = |s: &str| (s.trim_end().chars().count() as i32 * (b - y) / 2).max(0);
-        let left = x - span(&change.from);
-        let rect = [left, y, left + span(&change.to).max(8), b];
-        let effect = if cfg.eco || opt.reduced { TypingEffect::Off } else { cfg.effect };
-        self.fx.flash(target.owner, rect, effect, opt.pal, cfg.opacity);
+        if let Some([x, y, _, b]) = snapshot.caret {
+            let span = |s: &str| (s.trim_end().chars().count() as i32 * (b - y) / 2).max(0);
+            let left = x - span(&change.from);
+            let rect = [left, y, left + span(&change.to).max(8), b];
+            let effect = if cfg.eco || opt.reduced { TypingEffect::Off } else { cfg.effect };
+            self.fx.flash(target.owner, rect, effect, opt.pal, cfg.opacity);
+        }
         if !cfg.undo && !cfg.backspace_undo {
             return;
         }
         // Wait for the text provider to acknowledge the change; never assume a replacement succeeded.
-        std::thread::sleep(Duration::from_millis(14));
-        if !fresh(seq) {
-            return;
+        let expected = format!("{prefix}{}", change.to);
+        let mut verified = None;
+        // Browser accessibility trees may first report an intermediate prefix of the
+        // typed replacement. Undo is armed only once the entire change is visible.
+        for delay in [14, 18, 30, 40, 55, 60] {
+            std::thread::sleep(Duration::from_millis(delay));
+            if !fresh(seq) {
+                return;
+            }
+            let Some(after) = self.editor.read(target, cfg, &opt.games) else { continue };
+            if !fresh(seq) || !snapshot.same_field(&after, &self.editor) {
+                return;
+            }
+            if after.text.ends_with(&change.to) && expected.ends_with(&after.text) {
+                verified = Some(after);
+                break;
+            }
+            if after.text != snapshot.text && !expected.starts_with(&after.text) {
+                return;
+            }
         }
-        let Some(after) = self.editor.read(target, cfg, &opt.games) else { return };
-        if !fresh(seq) || !after.text.ends_with(&change.to) || !format!("{prefix}{}", change.to).ends_with(&after.text) {
-            return;
-        }
+        let Some(after) = verified else { return };
         if redo && cfg.learn && !change.from.is_empty() {
             let word = change.to.trim();
             if word.chars().count() >= 3 && word.chars().all(char::is_alphabetic) {
