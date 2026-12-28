@@ -330,3 +330,53 @@ fn dictionary_order_and_context_counts_are_stable() {
     assert!(super::context::usage("ordinary").is_some());
     assert!(super::vocabulary::listed("город"));
 }
+
+#[test]
+fn short_prefixes_complete_words_in_context() {
+    let mut e = Engine::default();
+    let cfg = Typing::default();
+    for (text, rest) in [
+        ("Нужно установить обн", "овление"),
+        ("Пора проверить ба", "ланс"),
+        ("Пожалуйста, перезагрузи роу", "тер"),
+        ("Can we book a fl", "ight"),
+        ("We have a credit ca", "rd"),
+        ("He ordered ice cr", "eam"),
+    ] {
+        let p = e.predict(text, &cfg);
+        assert_eq!(p.rest, rest, "{text}");
+        let no_suggestions = Typing { suggestions: false, ..cfg.clone() };
+        let off = e.predict(text, &no_suggestions);
+        assert!(off.rest.is_empty());
+        assert_eq!(p.keys, off.keys);
+    }
+}
+
+#[test]
+fn completions_respect_custom_spellings_and_privacy() {
+    let mut e = Engine::default();
+    let cfg = Typing { dictionary: vec!["IceBox".to_owned()], phrases: false, ..Typing::default() };
+    assert_eq!(e.predict("ordered ic", &cfg).rest, "eBox");
+    assert_eq!(e.predict("We have a credit ca", &cfg).rest, "rd");
+    for text in ["token: обн", "пароль: «обн", "https://site.invalid/обн", "credit CA", "IceBox@ic"] {
+        let p = e.predict(text, &cfg);
+        assert!(p.rest.is_empty() && p.keys.is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn collocation_lists_are_sorted_and_well_formed() {
+    let mut previous = "";
+    for line in include_str!("collocations.txt").lines() {
+        let (lead, options) = line.split_once('|').unwrap();
+        assert!(previous < lead, "{lead}");
+        previous = lead;
+        assert!((1..=2).contains(&lead.split_whitespace().count()));
+        let mut last = "";
+        for word in options.split_whitespace() {
+            assert!(last < word && word.chars().all(|c| super::letter(c) && c.is_lowercase()), "{word}");
+            last = word;
+        }
+        assert!(!last.is_empty());
+    }
+}

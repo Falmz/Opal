@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.8
+
+### Русский
+
+**Opal Typing чаще предлагает слово целиком уже по двум или трём буквам.** Попробуйте ввести «Нужно установить обн» или «Can we book a fl». Подсказка допишет «обновление» или «flight».
+
+- При выборе слова Opal учитывает два предыдущих слова и частые сочетания в русском и английском языках.
+- Если несколько вариантов близки по вероятности, подсказка может ограничиться их общей частью. Принять подсказку можно клавишей **Tab** или назначенной в настройках клавишей.
+- Новые словосочетания встроены в EXE и работают без интернета. Личный словарь и настройки сохраняются.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.8/Opal.exe).
+
+### English
+
+**Opal Typing now suggests complete words more often after two or three letters.** Try “Can we book a fl” or “Нужно установить обн” to complete “flight” or “обновление”.
+
+- Opal uses the previous two words and common English and Russian word combinations to choose a completion.
+- When several endings are equally likely, you may see just the part they share. Press **Tab** or your configured shortcut to accept.
+- The new word combinations are bundled with the EXE and work offline. Your personal dictionary and settings carry over.
+
+Update from **Settings → About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.8/Opal.exe).
+
 ## 0.7.7
 
 ### Русский

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 mod approximate;
+mod completion;
 mod context;
 mod guard;
 mod morph;
@@ -159,6 +160,7 @@ struct Votes {
     top: f32,
     second: f32,
     short: Vec<(&'static str, f32)>,
+    candidate: completion::Candidate,
 }
 
 impl Votes {
@@ -174,7 +176,9 @@ impl Votes {
             self.second = weight;
         }
     }
-    fn finish(mut self, prefix_len: usize, in_context: bool, prior: bool, cfg: &Typing) -> Prediction {
+    fn finish(mut self, before: &str, prefix: &str, in_context: bool, cfg: &Typing) -> Prediction {
+        let prefix_len = prefix.chars().count();
+        let prior = !before.trim().is_empty();
         if self.total <= 0.0 {
             return Prediction::default();
         }
@@ -216,9 +220,13 @@ impl Votes {
             }
         }
         let tail = self.best.chars().count();
-        let useful = tail >= 2 || tail == 1 && (prior && (prefix_len <= 3 || prefix_len >= 5) || prefix_len >= 6);
+        let useful = tail >= 2 || tail == 1 && (prior && (prefix_len != 4 || certainty > 0.6 - flexible) || prefix_len >= 6);
         let offer = cfg.suggestions && useful && enough;
-        Prediction { rest: if offer { self.best } else { String::new() }, keys }
+        let mut rest = if offer { self.best } else { String::new() };
+        if cfg.suggestions && !in_context && prior && (2..=3).contains(&prefix_len) {
+            rest = self.candidate.choose(before, prefix, rest, certainty, margin, flexible);
+        }
+        Prediction { rest, keys }
     }
 }
 
@@ -271,6 +279,9 @@ impl Engine {
                 };
                 let weight = (backoff + local) * common_completion(w) * preference;
                 if (2..=3).contains(&len) && !before.is_empty() {
+                    if weight > votes.top {
+                        votes.candidate = completion::Candidate { tail: &w[prefix.len()..], pairs: b, triples: t, contextual: b > 0. && local >= backoff };
+                    }
                     votes.short.push((&w[prefix.len()..], weight));
                 }
                 votes.add(&w[prefix.len()..], weight);
@@ -285,6 +296,6 @@ impl Engine {
                 }
             }
         }
-        votes.finish(len, has_context, !before.trim().is_empty(), cfg)
+        votes.finish(before, &prefix, has_context, cfg)
     }
 }

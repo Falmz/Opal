@@ -21,6 +21,12 @@ Only single lowercase words of 1–28 letters in the respective alphabet are kep
 
 Русская и английская подборки FrequencyWords от Hermit Dave основаны на OpenSubtitles. Оставлены отдельные слова из строчных букв соответствующего алфавита длиной от 1 до 28 букв. Порядок и частоты сохранены. Исходные списки и эти подборки распространяются по CC BY-SA 4.0.
 
+## Word completion / Подсказки целых слов
+
+[collocations.txt](collocations.txt) lists original English and Russian word combinations for Opal under GPL-3.0. Each line maps one or two preceding words to possible next words. The engine filters these options by the typed letters. This list is independent of the personal dictionary and does not store user input.
+
+В [collocations.txt](collocations.txt) собраны русские и английские словосочетания, составленные для Opal. Перед вертикальной чертой записано одно или два слова, за ней — возможные продолжения. Программа учитывает только те варианты, которые начинаются с уже введённых букв.
+
 ## Context and usage / Контекст и частоты
 
 Opal builds its local word and phrase statistics using independent public sources. The 0.7.7 tables do not contain personal typing logs or the Axel Keys model. External evaluation data is kept separate from dictionary generation.
