@@ -228,9 +228,9 @@ pub enum Act {
     StashDelete(u64),
     StashClear,
     Sort(Sort),
-    /// Draw on a picture.
+    /// Edit a file or an unsaved capture. Only the active toast owns the capture.
     Edit(String),
-    SaveAndDraw(std::sync::Weak<Pixels>),
+    EditCapture(std::sync::Weak<Pixels>),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -328,7 +328,7 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
-    SaveAndDraw(Arc<Pixels>),
+    EditCapture(Arc<Pixels>),
 }
 
 /// What is known about new versions.

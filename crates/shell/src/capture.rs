@@ -27,31 +27,6 @@ pub fn run(tool: Capture, link: &Link, history: bool, retreat: Duration) {
     });
 }
 
-/// With clipboard history off, only an explicit "Save and draw" writes a file.
-/// Reserve its name first so a second capture cannot overwrite a saved image.
-pub fn save(pixels: &smooth_platform::image::Pixels) -> Option<String> {
-    use std::fs;
-    use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-    let folder = unsafe { util::take(SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?) };
-    let folder = std::path::PathBuf::from(folder).join("Opal");
-    fs::create_dir_all(&folder).ok()?;
-    let stamp = smooth_core::date::stamp(util::local_now());
-    for i in 1..=1000 {
-        let path = folder.join(format!("Opal {stamp}-{i}.png"));
-        match fs::File::create_new(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
-            Ok(file) => drop(file),
-        }
-        if smooth_platform::image::save_png(&path, pixels).is_err() {
-            let _ = fs::remove_file(&path);
-            return None;
-        }
-        return Some(path.to_string_lossy().into_owned());
-    }
-    None
-}
-
 fn capture(tool: Capture) -> Result<Option<Clip>, &'static str> {
     let failed = tr("Could not capture the screen");
     let pixels = if tool == Capture::Full { Some(screen::desktop().map_err(|_| failed)?) } else { screen::select().map_err(|_| failed)? };

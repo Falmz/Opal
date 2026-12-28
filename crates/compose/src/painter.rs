@@ -259,6 +259,29 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// A continuous round-ended stroke, including single-point dots.
+    pub fn polyline(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        let Some((&(x, y), tail)) = points.split_first() else { return };
+        if tail.is_empty() {
+            self.circle(x, y, width * 0.5, col);
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+            for &(a, b) in tail {
+                s.AddLine(v2(a, b));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    pub fn outline_ellipse(&self, a: Rect, width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            unsafe { self.dc.DrawEllipse(&D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: a.w * 0.5, radiusY: a.h * 0.5 }, &b, width, None) }
+        }
+    }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {

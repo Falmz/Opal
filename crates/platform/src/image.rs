@@ -116,6 +116,61 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         copy_out(&f, &fr.cast()?, max)
     }
 }
+
+/// Decode the first still at full resolution for the editor. Reject excessive
+/// dimensions before creating a rotator, converter or decoded pixel buffer.
+pub fn load_for_editing(path: &str) -> Result<Pixels> {
+    unsafe {
+        let f = wic()?;
+        let decoder = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if !editable_size(w, h) {
+            return Err(E_INVALIDARG.into());
+        }
+        let mut src: IWICBitmapSource = frame.cast()?;
+        // Orient mirrored portraits explicitly in display order.
+        let transforms: &[WICBitmapTransformOptions] = match orientation(&frame) {
+            2 => &[WICBitmapTransformFlipHorizontal],
+            3 => &[WICBitmapTransformRotate180],
+            4 => &[WICBitmapTransformFlipVertical],
+            5 => &[WICBitmapTransformRotate90, WICBitmapTransformFlipHorizontal],
+            6 => &[WICBitmapTransformRotate90],
+            7 => &[WICBitmapTransformRotate90, WICBitmapTransformFlipVertical],
+            8 => &[WICBitmapTransformRotate270],
+            _ => &[],
+        };
+        for &transform in transforms {
+            let rotator = f.CreateBitmapFlipRotator()?;
+            rotator.Initialize(&src, transform)?;
+            src = rotator.cast()?;
+        }
+        copy_out(&f, &src, 0)
+    }
+}
+
+fn editable_size(w: u32, h: u32) -> bool {
+    w.min(h) != 0 && w.max(h) <= 32_768 && u64::from(w) * u64::from(h) <= 64_000_000
+}
+
+fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToUInt16WithDefault, PROPVARIANT};
+    unsafe {
+        let Ok(reader) = frame.GetMetadataQueryReader() else { return 1 };
+        for key in [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")] {
+            let mut value = PROPVARIANT::default();
+            let found = reader.GetMetadataByName(key, &mut value).is_ok();
+            let orientation = PropVariantToUInt16WithDefault(&value, 1);
+            let _ = PropVariantClear(&mut value);
+            if found {
+                return orientation;
+            }
+        }
+    }
+    1
+}
+
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     unsafe {
         let f = wic()?;
@@ -233,6 +288,13 @@ pub fn trim(p: Pixels) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_bounds_both_axes_and_the_total_pixel_count() {
+        assert!(editable_size(8_000, 8_000));
+        for (w, h) in [(0, 40), (40, 0), (1, 32_769), (32_769, 1), (8_000, 8_001), (u32::MAX, u32::MAX)] {
+            assert!(!editable_size(w, h));
+        }
+    }
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

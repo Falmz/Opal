@@ -967,9 +967,9 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::CaptureStatus(title, body) => self.say(title, body),
             Msg::CaptureForEdit(title, pixels) => {
-                self.say(title, tr("Copied. Save and draw"));
+                self.say(title, tr("Copied. Edit image"));
                 if let Some(t) = &mut self.st.toast {
-                    t.to = To::SaveAndDraw(std::sync::Arc::new(pixels));
+                    t.to = To::EditCapture(std::sync::Arc::new(pixels));
                 }
             }
             Msg::Dragged => self.drag_on(),
@@ -1805,6 +1805,15 @@ impl App {
             self.dirty |= topic::NOTES;
         }
     }
+    pub fn edit_image(&mut self, source: crate::photo::Source) {
+        if self.run.hands_off || self.quit {
+            return;
+        }
+        self.expect();
+        self.close(false);
+        self.drop_shot();
+        crate::photo::open(source, &self.link, self.st.pal.dark);
+    }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
@@ -2028,6 +2037,9 @@ impl App {
     }
 
     pub fn start_update(&mut self, automatic: bool) {
+        if !automatic && crate::photo::busy() {
+            return self.say(tr("Image editor"), tr("Close the image editor first"));
+        }
         if !automatic && self.st.update.stage == Stage::Pending {
             self.install_update(false);
         } else if !self.st.update.busy() {
@@ -2067,6 +2079,7 @@ impl App {
         let draft = [Field::Todo, Field::Agenda, Field::Timer, Field::Calendar, Field::Limits].iter().any(|&f| !self.st.draft(f).trim().is_empty());
         if self.waiting(Tick::Clean)
             || crate::record::busy()
+            || crate::photo::busy()
             || self.game
             || !self.covered.is_empty()
             || self.st.timer.is_some()
@@ -2086,6 +2099,10 @@ impl App {
     }
 
     fn install_update(&mut self, automatic: bool) {
+        // A manual download can finish after an editor window was opened.
+        if !automatic && crate::photo::busy() {
+            return self.say(tr("Image editor"), tr("Close the image editor first"));
+        }
         self.cancel(Tick::Install);
         let Some(r) = self.st.update.newer().cloned() else { return self.cancel_install() };
         self.save();

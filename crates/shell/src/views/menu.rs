@@ -128,12 +128,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 StashKind::Files(f) => {
                     if let Some(f) = f.first() {
                         v.push(i(g::WINDOW, tr("Open"), Act::Url(f.clone())));
+                        if let Some(p) = x.face() {
+                            v.push(i(g::EDIT, tr("Edit image"), Act::Edit(p.into())));
+                        }
                         v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())));
                     }
                 }
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
-                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
+                    v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Edit image"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}
             }

@@ -264,34 +264,6 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
         p
     }
 }
-/// Start the system copy of Paint without waiting for the user to close it.
-/// Pass the image as one argument, including paths with spaces or Cyrillic.
-fn paint(path: &str) -> bool {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut dir = [0u16; 260];
-    let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
-    if n == 0 || n >= dir.len() {
-        return false;
-    }
-    let exe = PathBuf::from(std::ffi::OsString::from_wide(&dir[..n])).join("mspaint.exe");
-    exe.is_file() && std::process::Command::new(exe).arg(path).spawn().is_ok()
-}
-
-/// Prefer the Snipping Tool, then Paint, then the image editor registered with Windows.
-pub fn draw_on(path: &str) -> bool {
-    if !Path::new(path).is_file() {
-        return false;
-    }
-    unsafe {
-        let snip = || -> Result<u32> {
-            let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
-            let one: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item(path)?)?;
-            m.ActivateForFile(w!("Microsoft.ScreenSketch_8wekyb3d8bbwe!App"), &one, w!("open"))
-        };
-        snip().is_ok() || paint(path) || crate::util::edit(path)
-    }
-}
 /// What a program that sends notifications calls itself; empty if nobody knows.
 pub fn sender_name(id: &str) -> String {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");

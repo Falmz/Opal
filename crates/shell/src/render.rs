@@ -47,6 +47,10 @@ pub fn run(args: &[String]) -> Result<()> {
         });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        if name == "editor" {
+            let path = args.get(1).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale);
+        }
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let style = match val("icons") {
             Some("wallpaper") => IconStyle::Wallpaper,

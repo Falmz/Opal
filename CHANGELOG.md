@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.11
+
+### Русский
+
+**У Opal появился свой редактор фото.** Нажмите на снимок в капсуле или выберите **Изменить фото** в истории буфера обмена. Paint не запускается.
+
+- Рисуйте пером и маркером, добавляйте стрелки, прямоугольники, эллипсы и текст. Доступны мозаика, обрезка и поворот.
+- Скопируйте результат через **Ctrl+C** или сохраните отдельную PNG-копию через **Ctrl+S**. Исходный файл останется без изменений.
+- Если история отключена, нажмите **Скопировано. Изменить фото**. Снимок откроется из памяти без промежуточного файла.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.11/Opal.exe).
+
+### English
+
+**Opal now has a built-in image editor.** Click the screenshot in the pill or choose **Edit image** in clipboard history to edit a picture without launching Paint.
+
+- Draw with the pen and highlighter, add arrows, rectangles, ellipses and text, or pixelate, crop and rotate the image.
+- Press **Ctrl+C** to copy the result or **Ctrl+S** to save a separate PNG. The original file stays unchanged.
+- With history off, click **Copied. Edit image** to open the screenshot directly from memory without creating a temporary file.
+
+Update from **Settings → About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.11/Opal.exe).
+
 ## 0.7.10
 
 ### Русский

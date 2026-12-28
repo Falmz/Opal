@@ -17,7 +17,7 @@ use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
 use smooth_platform::image::Pixels;
-use smooth_platform::{apps, clipboard, keys, util, wins};
+use smooth_platform::{clipboard, keys, util, wins};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -372,21 +372,6 @@ impl App {
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
-    pub fn draw_on(&mut self, picture: impl FnOnce() -> Option<String> + Send + 'static) {
-        self.expect();
-        self.close(false);
-        self.drop_shot();
-        let link = self.link.clone();
-        util::thread("edit", move || {
-            let error = match picture() {
-                None => tr("Could not save the screenshot"),
-                Some(path) if !apps::draw_on(&path) => tr("Could not open an image editor"),
-                Some(_) => return,
-            };
-            link.send(crate::jobs::Msg::CaptureStatus(tr("Draw on it"), error));
-        });
-    }
-
     // Dragging it into another program.
 
     pub fn take_out(&mut self, id: u64, scale: f32) {

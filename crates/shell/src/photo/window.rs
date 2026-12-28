@@ -1,0 +1,558 @@
+//! A normal resizable Windows window, with a composition surface and a
+//! native text field. Dispatch interactions in the STA message loop so
+//! modal file dialogs never re-enter a mutable Rust callback.
+use super::{files, view::Layout, Action, Drag, Editor, Point, Source, Tool, TOOLS, XY};
+use smooth_compose::{Gfx, Layer};
+use smooth_core::i18n::tr;
+use smooth_platform::clipboard::{self, Clip};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            WinRT::{Composition::ICompositorDesktopInterop, *},
+        },
+        UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
+const CLASS: PCWSTR = w!("Opal.ImageEditor");
+const CLOSE: u32 = WM_APP + 1;
+const RESIZE: u32 = WM_APP + 2;
+const LOST: u32 = WM_APP + 3;
+fn title() -> HSTRING {
+    HSTRING::from(format!("Opal  ·  {}", tr("Image editor")))
+}
+fn scale(h: HWND) -> f32 {
+    (unsafe { GetDpiForWindow(h) } as f32 / 96.).max(1.)
+}
+fn held(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(k.0 as i32) < 0 }
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_CLOSE | WM_SIZE | WM_CAPTURECHANGED | WM_CANCELMODE => {
+                let event = match m {
+                    WM_CLOSE => CLOSE,
+                    WM_SIZE => RESIZE,
+                    _ => LOST,
+                };
+                let _ = PostMessageW(Some(h), event, WPARAM(0), LPARAM(0));
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_DPICHANGED => {
+                let r = &*(l.0 as *const RECT);
+                let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = PostMessageW(Some(h), RESIZE, WPARAM(0), LPARAM(0));
+            }
+            WM_GETMINMAXINFO => {
+                let min = &mut *(l.0 as *mut MINMAXINFO);
+                let s = scale(h);
+                min.ptMinTrackSize = POINT { x: (680. * s) as i32, y: (466. * s) as i32 };
+            }
+            _ => return DefWindowProcW(h, m, w, l),
+        }
+        LRESULT(0)
+    }
+}
+struct Window(HWND);
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+impl Window {
+    fn new(dark: bool) -> Result<Self> {
+        unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                lpszClassName: CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(Error::from_thread());
+            }
+            let win =
+                Self(CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, &title(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 980, 710, None, None, Some(instance), None)?);
+            let h = win.0;
+            let on = dark as i32;
+            let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
+            let mut cursor = POINT::default();
+            let _ = GetCursorPos(&mut cursor);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+                let a = info.rcWork;
+                let _ = SetWindowPos(h, None, a.left, a.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+                let (w, hgt) = (((1120. * scale(h)) as i32).min(a.right - a.left), ((790. * scale(h)) as i32).min(a.bottom - a.top));
+                SetWindowPos(h, None, a.left + (a.right - a.left - w) / 2, a.top + (a.bottom - a.top - hgt) / 2, w, hgt, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            }
+            Ok(win)
+        }
+    }
+}
+struct Input {
+    field: Window,
+    anchor: Point,
+}
+impl Input {
+    fn new(h: HWND, pt: Point, click: XY, layout: &Layout, s: f32) -> Result<Self> {
+        let canvas = layout.canvas;
+        let x = click.0.min(canvas.right() - 280.).max(canvas.x);
+        let y = click.1.min(canvas.bottom() - 36.).max(canvas.y);
+        unsafe {
+            let field = Window(CreateWindowExW(
+                WS_EX_CLIENTEDGE,
+                w!("EDIT"),
+                None,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                (x * s) as i32,
+                (y * s) as i32,
+                (276. * s) as i32,
+                (32. * s) as i32,
+                Some(h),
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?);
+            SendMessageW(field.0, WM_SETFONT, Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)), Some(LPARAM(1)));
+            SendMessageW(field.0, 0x00c5, Some(WPARAM(512)), None); // EM_SETLIMITTEXT
+            let _ = SetFocus(Some(field.0));
+            Ok(Self { field, anchor: pt })
+        }
+    }
+    fn finish(self, editor: &mut Editor) {
+        let mut buf = [0u16; 513];
+        let n = unsafe { GetWindowTextW(self.field.0, &mut buf) };
+        if n > 0 {
+            editor.apply(&[self.anchor], &String::from_utf16_lossy(&buf[..n as usize]));
+        }
+    }
+}
+pub(super) fn failed() {
+    unsafe {
+        let _ = MessageBoxW(None, &HSTRING::from(tr("Could not open the image")), &title(), MB_OK | MB_ICONWARNING);
+    }
+}
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
+}
+pub(super) fn run(source: Option<Source>, dark: bool) -> Result<()> {
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+    }
+    let _apartment = Apartment;
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let src = match source {
+        Some(s) => s,
+        None => match files::choose(HWND::default())? {
+            Some(path) => Source::File(path),
+            None => return Ok(()),
+        },
+    };
+    let mut editor = Editor::from_source(src, dark)?;
+    let win = Window::new(dark)?;
+    let h = win.0;
+    let gfx = Gfx::new()?;
+    let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
+    let layer = gfx.layer()?;
+    target.SetRoot(&layer.visual)?;
+    let mut input = None;
+    let mut msg = MSG::default();
+    editor.draw(h, &layer)?;
+    unsafe {
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetForegroundWindow(h);
+    }
+    loop {
+        match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+            -1 => return Err(Error::from_thread()),
+            0 => break,
+            _ => {}
+        }
+        if msg.hwnd == h || input.as_ref().is_some_and(|i: &Input| i.field.0 == msg.hwnd) {
+            match editor.event(h, &msg, &mut input)? {
+                Response::Quit => break,
+                Response::Redraw => {
+                    if let Err(err) = editor.draw(h, &layer) {
+                        if !gfx.recover() {
+                            return Err(err);
+                        }
+                        editor.draw(h, &layer)?;
+                    }
+                    continue;
+                }
+                Response::Handled => continue,
+                Response::Pass => {}
+            }
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+#[derive(PartialEq, Eq)]
+enum Response {
+    Pass,
+    Handled,
+    Redraw,
+    Quit,
+}
+fn keys(k: VIRTUAL_KEY) -> Option<Action> {
+    if held(VK_CONTROL) {
+        return Some(match k {
+            VK_O => Action::Open,
+            VK_S => Action::Save,
+            VK_C => Action::Copy,
+            VK_Z if held(VK_SHIFT) => Action::Redo,
+            VK_Z => Action::Undo,
+            VK_Y => Action::Redo,
+            VK_R => Action::Rotate,
+            VK_0 | VK_NUMPAD0 => Action::Fit,
+            VK_OEM_PLUS | VK_ADD => Action::ZoomIn,
+            VK_OEM_MINUS | VK_SUBTRACT => Action::ZoomOut,
+            _ => return None,
+        });
+    }
+    match k {
+        VK_OEM_PLUS | VK_ADD => Some(Action::ZoomIn),
+        VK_OEM_MINUS | VK_SUBTRACT => Some(Action::ZoomOut),
+        _ => k.0.checked_sub(VK_1.0).and_then(|v| TOOLS.get(v as usize)).copied().map(Action::Tool),
+    }
+}
+fn client(h: HWND) -> Result<(f32, f32, f32)> {
+    let mut r = RECT::default();
+    unsafe {
+        GetClientRect(h, &mut r)?;
+    }
+    let s = scale(h);
+    Ok((r.right as f32 / s, r.bottom as f32 / s, s))
+}
+fn release(h: HWND) {
+    unsafe {
+        if GetCapture() == h {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+impl Editor {
+    fn draw(&mut self, h: HWND, layer: &Layer) -> Result<()> {
+        let (w, height, s) = client(h)?;
+        if w < 1. || height < 1. {
+            return Ok(());
+        }
+        layer.paint(w, height, s, |p| self.paint(p, s))
+    }
+    fn save(&mut self, h: HWND) -> bool {
+        match files::save_as(h, self.doc.pixels(), self.path.as_deref()) {
+            Ok(Some(_)) => {
+                self.doc.mark_saved();
+                self.notice = Some(tr("PNG copy saved"));
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                self.notice = Some(tr("Could not save the image"));
+                false
+            }
+        }
+    }
+    fn confirm(&mut self, h: HWND) -> bool {
+        if !self.doc.dirty() {
+            return true;
+        }
+        match unsafe { MessageBoxW(Some(h), &HSTRING::from(tr("Save a copy before closing?")), &title(), MB_YESNOCANCEL | MB_ICONQUESTION) } {
+            IDYES => self.save(h),
+            IDNO => true,
+            _ => false,
+        }
+    }
+    fn act(&mut self, h: HWND, action: Action, layout: &Layout) {
+        if !self.enabled(action) {
+            return;
+        }
+        self.notice = None;
+        match action {
+            Action::Open => match files::choose(h).and_then(|path| path.map(|p| Self::from_source(Source::File(p), self.dark)).transpose()) {
+                Ok(Some(next)) if self.confirm(h) => *self = next,
+                Err(_) => self.notice = Some(tr("Could not open the image")),
+                _ => {}
+            },
+            Action::Save => {
+                self.save(h);
+            }
+            Action::Copy => {
+                let image = Clip::Image(self.doc.pixels().clone());
+                self.notice = Some(if clipboard::write(h.0 as isize, &image) { tr("Copied to clipboard") } else { tr("Could not copy to the clipboard") });
+            }
+            Action::Undo | Action::Redo | Action::Rotate => self.history(action),
+            Action::Fit => self.reset_view(),
+            Action::ZoomIn | Action::ZoomOut => self.zoom_at(layout.canvas, layout.canvas.center_point(), if action == Action::ZoomIn { 1.25 } else { 0.8 }),
+            Action::Tool(t) => {
+                if t == Tool::Marker && self.tool != t {
+                    self.ink = 2;
+                }
+                self.tool = t;
+            }
+            Action::Ink(i) => self.ink = i,
+            Action::Width(i) => self.width = i,
+        }
+    }
+    fn event(&mut self, h: HWND, msg: &MSG, input: &mut Option<Input>) -> Result<Response> {
+        use Response::*;
+        let m = msg.message;
+        let k = VIRTUAL_KEY(msg.wParam.0 as u16);
+        if msg.hwnd != h {
+            if m != WM_KEYDOWN {
+                return Ok(Pass);
+            }
+            if k == VK_ESCAPE {
+                *input = None;
+                return Ok(Redraw);
+            }
+            if k != VK_RETURN && !(held(VK_CONTROL) && k == VK_S) {
+                return Ok(Pass);
+            }
+            if let Some(i) = input.take() {
+                i.finish(self);
+            }
+            if k == VK_S {
+                self.save(h);
+            }
+            return Ok(Redraw);
+        }
+        if !matches!(m, CLOSE | RESIZE | LOST | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_KEYDOWN | WM_MOUSEWHEEL | WM_RBUTTONDOWN) {
+            return Ok(Pass);
+        }
+        let (w, height, s) = client(h)?;
+        let layout = Layout::new(w, height, self.tool);
+        let canvas = layout.canvas;
+        let frame = self.frame(canvas);
+        let mut point = POINT { x: msg.lParam.0 as i16 as i32, y: (msg.lParam.0 >> 16) as i16 as i32 };
+        if m == WM_MOUSEWHEEL {
+            unsafe {
+                let _ = ScreenToClient(h, &mut point);
+            }
+        }
+        let xy = (point.x as f32 / s, point.y as f32 / s);
+        let hit = layout.at(xy.0, xy.1);
+        let on_photo = canvas.contains(xy.0, xy.1) && frame.contains(xy.0, xy.1);
+        match m {
+            CLOSE => {
+                if let Some(i) = input.take() {
+                    i.finish(self);
+                }
+                if self.confirm(h) {
+                    return Ok(Quit);
+                }
+            }
+            RESIZE => {
+                self.bound_pan(canvas);
+            }
+            LOST | WM_RBUTTONDOWN => {
+                if m == LOST && unsafe { GetCapture() } == h {
+                    return Ok(Handled);
+                }
+                if self.drag.take().is_none() {
+                    return Ok(Handled);
+                }
+                release(h);
+            }
+            WM_MOUSEMOVE => {
+                let cursor = if hit.is_some() {
+                    IDC_HAND
+                } else if self.drag.as_ref().is_some_and(|d| d.pan.is_some()) || held(VK_SPACE) {
+                    IDC_SIZEALL
+                } else if on_photo {
+                    if self.tool == Tool::Text {
+                        IDC_IBEAM
+                    } else {
+                        IDC_CROSS
+                    }
+                } else {
+                    IDC_ARROW
+                };
+                unsafe {
+                    let _ = SetCursor(Some(LoadCursorW(None, cursor)?));
+                }
+                if self.drag.is_some() {
+                    self.move_drag(canvas, xy);
+                } else {
+                    if hit == self.hover && self.keyboard.is_none() {
+                        return Ok(Handled);
+                    }
+                    self.hover = hit;
+                    self.keyboard = None;
+                    if hit.is_some() {
+                        self.notice = None;
+                    }
+                }
+            }
+            WM_MBUTTONDOWN | WM_LBUTTONDOWN => {
+                if self.drag.is_some() {
+                    return Ok(Handled);
+                }
+                let typing = input.is_some();
+                if let Some(i) = input.take() {
+                    i.finish(self);
+                }
+                unsafe {
+                    let _ = SetFocus(Some(h));
+                }
+                self.keyboard = None;
+                self.notice = None;
+                if let Some(b) = hit {
+                    self.act(h, b, &layout);
+                } else if canvas.contains(xy.0, xy.1) {
+                    let pan = m == WM_MBUTTONDOWN || held(VK_SPACE);
+                    let pt = self.image_point(frame, xy);
+                    if !pan && self.tool == Tool::Text {
+                        if on_photo && !typing {
+                            *input = Some(Input::new(h, pt, xy, &layout, s)?);
+                        }
+                    } else if pan || on_photo {
+                        unsafe {
+                            let _ = SetCapture(h);
+                        }
+                        self.drag = Some(Drag { points: vec![pt], pan: pan.then_some(xy) });
+                    }
+                }
+            }
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                if self.drag.is_none() {
+                    return Ok(Handled);
+                }
+                self.move_drag(canvas, xy);
+                if let Some(d) = self.drag.take() {
+                    release(h);
+                    if d.pan.is_none() && (d.points.len() > 1 || matches!(self.tool, Tool::Pen | Tool::Marker)) {
+                        self.apply(&d.points, "");
+                    }
+                }
+            }
+            WM_MOUSEWHEEL => {
+                if self.drag.is_none() && canvas.contains(xy.0, xy.1) {
+                    let delta = (msg.wParam.0 >> 16) as i16;
+                    self.zoom_at(canvas, xy, 1.2_f32.powf(delta as f32 / 120.));
+                }
+            }
+            WM_KEYDOWN => {
+                if k == VK_ESCAPE {
+                    if self.drag.take().is_some() {
+                        release(h);
+                    } else if self.confirm(h) {
+                        return Ok(Quit);
+                    }
+                } else if self.drag.is_some() {
+                    return Ok(Handled);
+                } else if k == VK_TAB {
+                    let controls: Vec<_> = layout.buttons.iter().map(|(a, _)| *a).filter(|&a| self.enabled(a)).collect();
+                    let pos = controls.iter().position(|a| Some(*a) == self.keyboard);
+                    let n = controls.len();
+                    let next = if held(VK_SHIFT) { (pos.unwrap_or(0) + n - 1) % n } else { pos.map_or(0, |i| (i + 1) % n) };
+                    self.keyboard = Some(controls[next]);
+                    self.notice = None;
+                } else if let Some(a) = if k == VK_RETURN { self.keyboard } else { keys(k) } {
+                    self.act(h, a, &layout);
+                } else {
+                    return Ok(Pass);
+                }
+            }
+            _ => return Ok(Pass),
+        }
+        Ok(Redraw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_core::rect;
+    use smooth_platform::image::Pixels;
+    use std::sync::Arc;
+
+    fn sample() -> Pixels {
+        Pixels { w: 336, h: 220, bgra: vec![255; 336 * 220 * 4] }
+    }
+    #[test]
+    fn controls_are_accessible_at_compact_and_normal_widths() {
+        for (w, h) in [(664., 416.), (770., 570.), (880., 604.), (1080., 720.)] {
+            for tool in TOOLS {
+                let l = Layout::new(w, h, tool);
+                for &(a, r) in &l.buttons {
+                    assert!(r.x >= 0. && r.y >= 0. && r.right() <= w && r.bottom() <= h, "{a:?} {r:?}");
+                    assert_eq!(l.at(r.cx(), r.cy()), Some(a));
+                }
+            }
+        }
+    }
+    #[test]
+    fn zoom_keeps_the_pixel_under_the_pointer_and_clips_to_the_photo() {
+        let mut e = Editor::new(sample(), None, true);
+        let canvas = rect(35., 80., 600., 324.);
+        let cursor = (340., 252.);
+        let pixel = e.image_point(e.frame(canvas), cursor);
+        e.zoom_at(canvas, cursor, 4.);
+        let r = e.frame(canvas);
+        assert_eq!(e.image_point(r, cursor), pixel);
+        assert_eq!(e.image_point(r, (r.right(), r.bottom())), (335, 219));
+        assert_eq!(e.image_point(r, (r.x - 1., r.y - 1.)), (0, 0));
+    }
+    #[test]
+    fn editor_draws_and_undoes_in_a_private_hidden_window() -> Result<()> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        let _apt = Apartment;
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let win = Window::new(true)?;
+        let h = win.0;
+        let gfx = Gfx::new()?;
+        let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
+        let layer = gfx.layer()?;
+        target.SetRoot(&layer.visual)?;
+        let original = Arc::new(sample());
+        let mut e = Editor::from_source(Source::Memory(original.clone()), true)?;
+        e.draw(h, &layer)?;
+        let (w, height, s) = client(h)?;
+        let l = Layout::new(w, height, e.tool);
+        let r = e.frame(l.canvas);
+        let send = |e: &mut Editor, m: u32, (x, y): XY| -> Result<()> {
+            let msg = MSG { hwnd: h, message: m, lParam: LPARAM((x * s) as isize | (((y * s) as isize) << 16)), ..Default::default() };
+            e.event(h, &msg, &mut None)?;
+            Ok(())
+        };
+        let click = |e: &mut Editor, a| -> Result<()> {
+            let rect = l.buttons.iter().find(|t| t.0 == a).unwrap().1;
+            send(e, WM_LBUTTONDOWN, rect.center_point())
+        };
+        click(&mut e, Action::Tool(Tool::Arrow))?;
+        send(&mut e, WM_LBUTTONDOWN, (r.cx() - 60., r.cy() - 45.))?;
+        send(&mut e, WM_MOUSEMOVE, r.center_point())?;
+        e.draw(h, &layer)?;
+        send(&mut e, WM_LBUTTONUP, (r.cx() + 60., r.cy() + 45.))?;
+        assert_ne!(e.doc.pixels(), original.as_ref());
+        click(&mut e, Action::Undo)?;
+        assert!(!e.doc.dirty());
+        assert_eq!(e.doc.pixels(), original.as_ref());
+        click(&mut e, Action::Redo)?;
+        assert!(e.doc.dirty());
+        e.draw(h, &layer)?;
+        assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+        Ok(())
+    }
+}

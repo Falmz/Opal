@@ -13,6 +13,7 @@ mod install;
 mod jobs;
 mod layout;
 mod overlay;
+mod photo;
 mod pick;
 mod record;
 mod render;
@@ -38,6 +39,7 @@ use windows::Win32::UI::HiDpi::*;
 const HELP: &str = "Opal [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
+  --edit [image]   open the Opal image editor
   --render batteryhub-live out.png   read device batteries once and save a preview
   --quit        end the running copy
   --restore     bring the Windows taskbar back
@@ -50,6 +52,7 @@ const HELP: &str = "Opal [option]
 const HELP_RU: &str = "Opal [параметр]
   без параметров   запустить Opal или открыть его настройки
   --try            пробный запуск рядом с панелью задач Windows без перехвата клавиш
+  --edit [фото]    открыть редактор изображений Opal
   --render batteryhub-live out.png   проверить заряд и сохранить снимок виджета
   --quit           закрыть работающую копию
   --restore        вернуть панель задач Windows
@@ -95,6 +98,11 @@ fn main() {
     match first {
         "" | "--try" => run(first == "--try"),
         "--typing-credits" => print!("{}\n{}", include_str!("../../core/src/typing/WORDS.md"), smooth_platform::screen::QR_NOTICE),
+        "--edit" => {
+            if photo::standalone(args.get(1).cloned(), util::system_look().dark).is_err() {
+                std::process::exit(1);
+            }
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

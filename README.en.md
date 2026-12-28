@@ -17,7 +17,7 @@ Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [Battery
 
 > **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`.
 
-[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Screen tools](#screen-tools) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
+[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Screen tools](#screen-tools) · [Image editor](#image-editor) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
 
 ## Getting started
 
@@ -53,13 +53,30 @@ To check your devices without starting another bar, run this PowerShell command 
 
 ## Screen tools
 
-Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to copy a picture. With history off, click **Save and draw** in the notification to keep a PNG under **Pictures → Opal**. Press Esc to cancel area selection.
+Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to copy a picture. Press Esc to cancel area selection.
 
 - **Text from screen** uses Windows OCR. Select an area to copy its text. If recognition is unavailable, check the Windows language pack.
 - **QR code** copies the contents of a selected code. Links stay closed. **Colour picker** copies the colour of a pixel.
 - **Screen recording** lets you select an area and choose no sound, computer audio, or computer audio with the microphone. A floating timer includes **Stop recording**. The MP4 is saved under **Videos → Opal**.
 
 <p align="center"><img src="docs/images/screen-tools-en.png" width="390" alt="Six tools in the Screenshot menu"></p>
+
+## Image editor
+
+Click the screenshot in the pill or choose **Edit image** from a picture’s menu in clipboard history. The editor opens in its own Opal window without launching Paint. With clipboard history off, click the **Copied. Edit image** notification. Opal opens the screenshot directly from memory without creating a temporary file.
+
+<p align="center"><img src="docs/images/editor-en.png" width="840" alt="Opal image editor with markup tools and a colour palette"></p>
+
+Use the pen or highlighter to mark details, add an arrow, rectangle, ellipse or text, or crop and rotate the picture. **Pixelate** turns a selected area into blocks. Crop out passwords and other secrets before sharing. Pixelation may leave sensitive text readable.
+
+| In the editor | Action |
+|---|---|
+| `Ctrl+O` | Open an image from disk |
+| `Ctrl+S` | Save a separate PNG copy. Opal prevents overwriting the original file |
+| `Ctrl+C` | Copy the edited image to the clipboard |
+| `Ctrl+Z` / `Ctrl+Y` | Undo or redo an edit |
+
+To run the editor on its own, use `.\Opal.exe --edit` in PowerShell. You can pass a file path directly, for example `.\Opal.exe --edit "D:\Photos\My screenshot.png"`.
 
 ## Opal Typing
 
@@ -127,7 +144,7 @@ Under **Settings → Bar** you can change how the bar behaves.
 
 Hover over a player on the bar to control music from its window preview. The controls appear when Opal can match that app to a single Windows media session. Turn off **Settings → Home panel → Music** to hide them.
 
-**Clipboard and screenshots.** Search copied text, links, colours, files and pictures. Pin items you use often. A screenshot stays in the pill for a few seconds. Drag it into a chat or folder, or open it to draw on it. If clipboard history is on, you can find it there later.
+**Clipboard and screenshots.** Search copied text, links, colours, files and pictures. Pin items you use often. With clipboard history on, a screenshot stays in the pill for a few seconds. Drag it into a chat or folder, or open it in the [image editor](#image-editor). You can find the screenshot in your history later.
 
 ![Clipboard history and a screenshot in the pill](docs/images/clipboard.jpg)
 
@@ -166,6 +183,7 @@ Run these commands in PowerShell from the folder containing `Opal.exe`. Pick the
 |---|---|
 | `.\Opal.exe --try` | Run alongside the Windows taskbar |
 | `.\Opal.exe` | Start Opal or open the running copy’s settings |
+| `.\Opal.exe --edit [path]` | Open the image editor. Omit the path to choose a file in a dialog |
 | `.\Opal.exe --install` | Install Opal, create a shortcut and start the installed copy |
 | `.\Opal.exe --version` | Show the version |
 | `.\Opal.exe --quit` | Quit Opal |

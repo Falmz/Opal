@@ -163,11 +163,11 @@ impl App {
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
-            Act::Edit(p) => self.draw_on(move || Some(p)),
-            Act::SaveAndDraw(p) => {
+            Act::Edit(p) => self.edit_image(crate::photo::Source::File(p)),
+            Act::EditCapture(p) => {
                 if let Some(p) = p.upgrade() {
                     self.dismiss(0);
-                    self.draw_on(move || crate::capture::save(&p));
+                    self.edit_image(crate::photo::Source::Memory(p));
                 }
             }
             Act::StashPin(id) => {
@@ -417,6 +417,7 @@ impl App {
                     crate::capture::run(tool, &self.link, self.st.cfg.feeds.clipboard, retreat.max(self.motion.popover()));
                 }
             }
+            Act::Quit if crate::photo::busy() => self.say(tr("Quit"), tr("Close the image editor first")),
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();

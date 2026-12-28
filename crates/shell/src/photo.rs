@@ -1,0 +1,230 @@
+//! The photo editor gets its own STA and compositor. Never run a modal file
+//! picker or encode a large image on the taskbar's event loop.
+mod files;
+mod gesture;
+mod model;
+mod view;
+mod window;
+
+use crate::jobs::{Link, Msg};
+use model::{Document, Point, Tool};
+use smooth_compose::{Bitmap, Gfx};
+use smooth_core::{i18n::tr, Rect};
+use smooth_platform::image::{self, Pixels};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+use windows::core::Result;
+use windows::Win32::Foundation::E_INVALIDARG;
+
+pub enum Source {
+    File(String),
+    Memory(Arc<Pixels>),
+}
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+struct Session;
+impl Drop for Session {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+pub fn busy() -> bool {
+    ACTIVE.load(Ordering::SeqCst) > 0
+}
+
+pub fn open(source: Source, link: &Link, dark: bool) {
+    ACTIVE.fetch_add(1, Ordering::SeqCst);
+    let session = Session;
+    let sender = link.clone();
+    let result = std::thread::Builder::new().name("Opal image editor".into()).spawn(move || {
+        let _session = session;
+        if window::run(Some(source), dark).is_err() {
+            sender.send(Msg::CaptureStatus(tr("Image editor"), tr("Could not open the image")));
+        }
+    });
+    if result.is_err() {
+        link.send(Msg::CaptureStatus(tr("Image editor"), tr("Could not open an image editor")));
+    }
+}
+pub fn standalone(path: Option<String>, dark: bool) -> Result<()> {
+    window::run(path.map(Source::File), dark).inspect_err(|_| window::failed())
+}
+
+const COLOURS: [u32; 9] = [0xff535c, 0xff993d, 0xffd23e, 0x3cd799, 0x31bfea, 0x4777ff, 0xac7aff, 0xffffff, 0x17191e];
+const TOOLS: [Tool; 8] = [Tool::Pen, Tool::Marker, Tool::Arrow, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Mosaic, Tool::Crop];
+const SIZES: [u32; 4] = [2, 4, 8, 14];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Open,
+    Save,
+    Copy,
+    Undo,
+    Redo,
+    Rotate,
+    Tool(Tool),
+    Ink(usize),
+    Width(usize),
+    ZoomIn,
+    ZoomOut,
+    Fit,
+}
+type XY = (f32, f32);
+struct Drag {
+    points: Vec<Point>,
+    pan: Option<XY>,
+}
+struct Editor {
+    doc: Document,
+    path: Option<String>,
+    bitmap: Option<Rc<Bitmap>>,
+    transparent: bool,
+    dark: bool,
+    tool: Tool,
+    ink: usize,
+    width: usize,
+    zoom: f32,
+    pan: XY,
+    drag: Option<Drag>,
+    hover: Option<Action>,
+    keyboard: Option<Action>,
+    notice: Option<&'static str>,
+}
+impl Editor {
+    fn new(p: Pixels, path: Option<String>, dark: bool) -> Self {
+        Self {
+            transparent: p.bgra.as_chunks::<4>().0.iter().any(|v| v[3] != 255),
+            doc: Document::new(p),
+            path,
+            bitmap: None,
+            dark,
+            tool: Tool::Pen,
+            ink: 0,
+            width: 1,
+            zoom: 1.,
+            pan: (0., 0.),
+            drag: None,
+            hover: None,
+            keyboard: None,
+            notice: None,
+        }
+    }
+    fn from_source(src: Source, dark: bool) -> Result<Self> {
+        Ok(match src {
+            Source::File(path) => Self::new(files::load(&path)?, Some(path), dark),
+            Source::Memory(pixels) => Self::new(Arc::unwrap_or_clone(pixels), None, dark),
+        })
+    }
+    fn name(&self) -> &str {
+        self.path.as_deref().and_then(|s| Path::new(s).file_name()?.to_str()).unwrap_or_else(|| tr("Screenshot"))
+    }
+    fn enabled(&self, a: Action) -> bool {
+        match a {
+            Action::Undo => self.doc.can_undo(),
+            Action::Redo => self.doc.can_redo(),
+            Action::ZoomIn => self.zoom < 16.,
+            Action::ZoomOut => self.zoom > 0.25,
+            _ => true,
+        }
+    }
+    fn thickness(&self) -> u32 {
+        match self.tool {
+            Tool::Text => [18, 28, 44, 68][self.width],
+            Tool::Marker => SIZES[self.width] * 4,
+            _ => SIZES[self.width],
+        }
+    }
+    fn reset_view(&mut self) {
+        self.drag = None;
+        self.zoom = 1.;
+        self.pan = (0., 0.);
+    }
+    fn changed(&mut self) {
+        self.bitmap = None;
+        self.notice = None;
+    }
+    fn history(&mut self, a: Action) {
+        let p = self.doc.pixels();
+        let before = (p.w, p.h);
+        match a {
+            Action::Undo => self.doc.undo(),
+            Action::Redo => self.doc.redo(),
+            Action::Rotate => self.doc.rotate(),
+            _ => return,
+        }
+        let p = self.doc.pixels();
+        if before != (p.w, p.h) || a == Action::Rotate {
+            self.reset_view();
+        }
+        self.changed();
+    }
+    fn apply(&mut self, points: &[Point], text: &str) {
+        if self.doc.apply(self.tool, points, COLOURS[self.ink], self.thickness(), text) {
+            self.changed();
+            if self.tool == Tool::Crop {
+                self.reset_view();
+            }
+        }
+    }
+    fn frame(&self, canvas: Rect) -> Rect {
+        let p = self.doc.pixels();
+        let k = self.zoom * ((canvas.w - 36.).max(1.) / p.w as f32).min((canvas.h - 36.).max(1.) / p.h as f32).min(2.);
+        let w = p.w as f32 * k;
+        let h = p.h as f32 * k;
+        let dx = ((w - canvas.w) * 0.5 + 18.).max(0.);
+        let dy = ((h - canvas.h) * 0.5 + 18.).max(0.);
+        canvas.center(w, h).offset(self.pan.0.clamp(-dx, dx), self.pan.1.clamp(-dy, dy))
+    }
+    fn image_point(&self, r: Rect, (x, y): XY) -> Point {
+        let p = self.doc.pixels();
+        (((x - r.x) / r.w * p.w as f32).floor().clamp(0., p.w as f32 - 1.) as i32, ((y - r.y) / r.h * p.h as f32).floor().clamp(0., p.h as f32 - 1.) as i32)
+    }
+    fn zoom_at(&mut self, canvas: Rect, at: XY, by: f32) {
+        let old = self.frame(canvas);
+        let z = (self.zoom * by).clamp(0.25, 16.);
+        let k = z / self.zoom;
+        self.zoom = z;
+        self.pan = (at.0 + (old.cx() - at.0) * k - canvas.cx(), at.1 + (old.cy() - at.1) * k - canvas.cy());
+        self.bound_pan(canvas);
+    }
+    fn bound_pan(&mut self, canvas: Rect) {
+        let r = self.frame(canvas);
+        self.pan = (r.cx() - canvas.cx(), r.cy() - canvas.cy());
+    }
+    fn move_drag(&mut self, canvas: Rect, pos: XY) {
+        let pt = self.image_point(self.frame(canvas), pos);
+        let Some(d) = &mut self.drag else { return };
+        if let Some(last) = d.pan {
+            d.pan = Some(pos);
+            self.pan.0 += pos.0 - last.0;
+            self.pan.1 += pos.1 - last.1;
+            self.bound_pan(canvas);
+        } else {
+            if d.points.last() != Some(&pt) {
+                if d.points.len() > 1 && !matches!(self.tool, Tool::Pen | Tool::Marker) {
+                    d.points.pop();
+                }
+                d.points.push(pt);
+            }
+        }
+    }
+}
+/// Render the actual editor to a PNG for release documentation.
+pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32) -> Result<()> {
+    if !(0.5..=3.).contains(&scale) {
+        return Err(E_INVALIDARG.into());
+    }
+    let mut e = Editor::from_source(Source::File(path.ok_or(E_INVALIDARG)?.into()), dark)?;
+    let (w, h) = ((1080. * scale) as u32, (720. * scale) as u32);
+    let p = e.doc.pixels();
+    let (x, y) = (p.w as i32, p.h as i32);
+    e.tool = Tool::Arrow;
+    e.apply(&[(x * 6 / 10, y / 4), (x * 4 / 10, y * 33 / 100)], "");
+    let bgra = gfx.offscreen(w, h, scale, |p| e.paint(p, scale))?;
+    image::save_png(Path::new(out), &Pixels { w, h, bgra })
+}

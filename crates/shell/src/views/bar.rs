@@ -128,7 +128,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
-                        To::SaveAndDraw(p) => Act::SaveAndDraw(std::sync::Arc::downgrade(p)),
+                        To::EditCapture(p) => Act::EditCapture(std::sync::Arc::downgrade(p)),
                     },
                 )
             }
