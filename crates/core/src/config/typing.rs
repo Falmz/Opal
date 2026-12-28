@@ -9,6 +9,8 @@ choice!(TypingEffect { Glow, Stroke, Watercolor, Echo, Off });
 pub struct Typing {
     pub enabled: bool,
     pub typos: bool,
+    pub commas: bool,
+    pub grammar: bool,
     pub layout: bool,
     pub mixed_layout: bool,
     pub spaces: bool,
@@ -38,6 +40,8 @@ impl Default for Typing {
         Self {
             enabled: false,
             typos: true,
+            commas: true,
+            grammar: true,
             layout: true,
             mixed_layout: true,
             spaces: true,
@@ -119,6 +123,19 @@ impl Typing {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn russian_rules_are_independent_and_do_not_enable_typing() {
+        let previous = Config::parse("[typing]\nenabled = false\ntypos = false");
+        assert!(!previous.typing.enabled && !previous.typing.typos);
+        assert!(previous.typing.commas && previous.typing.grammar);
+        for (commas, grammar) in [(true, false), (false, true), (false, false)] {
+            let cfg = Config::parse(&format!("[typing]\nenabled = true\ncommas = {commas}\ngrammar = {grammar}"));
+            assert!(cfg.typing.enabled && cfg.typing.typos);
+            assert_eq!((cfg.typing.commas, cfg.typing.grammar), (commas, grammar));
+            assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+        }
+    }
 
     #[test]
     fn old_profiles_stay_opted_out_and_new_ones_round_trip() {

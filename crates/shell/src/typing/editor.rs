@@ -422,7 +422,7 @@ impl Editor {
                 };
                 // Chromium acknowledges Select before publishing the new selection.
                 // Wait only on the worker, and only while this exact edit still owns focus.
-                for delay in [0, 5, 10, 15, 20, 30, 40, 50] {
+                for delay in [0, 5, 10, 15, 20, 30, 40, 50, 70, 100] {
                     if delay > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }

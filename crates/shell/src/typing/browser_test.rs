@@ -56,8 +56,10 @@ fn browser_fields() {
             continue;
         };
         let expected_input = match kind {
-            "input" | "textarea" => "првиет ",
-            "chat" | "rich" => "првиет\u{a0}",
+            "input" => "првиет ",
+            "textarea" => "Мы подошли к окном ",
+            "chat" => "Я уверен что\u{a0}",
+            "rich" => "Она пришёл\u{a0}",
             "hint" => "hel",
             _ => panic!("unexpected fixture field"),
         };
@@ -69,8 +71,16 @@ fn browser_fields() {
         let started_edit = Instant::now();
         signal(gesture);
         let mut accepted = kind != "hint";
-        let expected = if kind == "hint" { "hello" } else { "Привет" };
+        let expected = match kind {
+            "textarea" => "Мы подошли к окну",
+            "chat" => "Я уверен, что",
+            "rich" => "Она пришла",
+            "hint" => "hello",
+            _ => "Привет",
+        };
         let mut applied = false;
+        let mut observed = "unavailable";
+        let mut spaces = Vec::new();
         while started_edit.elapsed() < Duration::from_millis(1700) {
             std::thread::sleep(Duration::from_millis(45));
             if let Some((_, active)) = focused(pid, &editor) {
@@ -88,13 +98,23 @@ fn browser_fields() {
                 accepted = signal(Gesture::Tab);
                 continue;
             }
-            if editor.read(target, &cfg, &[]).is_some_and(|s| s.text.trim_end() == expected) {
-                applied = true;
-                break;
+            if let Some(s) = editor.read(target, &cfg, &[]) {
+                if s.text.trim_end() == expected {
+                    applied = true;
+                    break;
+                }
+                observed = if s.text == before.text {
+                    "unchanged"
+                } else if s.text.contains(',') {
+                    "comma inserted"
+                } else {
+                    "other"
+                };
+                spaces = s.text.chars().filter(|c| c.is_whitespace()).collect();
             }
         }
         if !applied {
-            eprintln!("{kind}: replacement not confirmed");
+            eprintln!("{kind}: replacement not confirmed ({observed}, spaces {spaces:?})");
             continue;
         }
         eprintln!("{kind}: confirmed replacement in {:?}", started_edit.elapsed());

@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.6
+
+### Русский
+
+**Opal Typing научился расставлять запятые и исправлять русские окончания.** Попробуйте набрать «Я знаю что», «Мы подошли к окном» или «Она пришёл» и нажать пробел.
+
+- В **Настройки → Opal Typing → Исправления** можно отдельно включать «Запятые в русском тексте» и «Русская грамматика». Чтобы использовать их в других программах, включите «Включить в приложениях».
+- Opal проверяет падеж после предлога, согласование прилагательного с существительным, форму глагола и написание «-тся» и «-ться». Для выбора формы используется локальный словарь OpenCorpora.
+- Для неоднозначных фраз полезен режим «Подтверждать исправления». Пока курсор на месте, двойной Shift отменяет последнюю замену.
+- Обработка остаётся на компьютере. Вводить текст одновременно с двумя автокорректорами не рекомендуется.
+
+[Скачать Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.6/Opal.exe) или обновиться через раздел **О программе**.
+
+### English
+
+**Opal Typing now checks Russian commas and word endings.** Try typing “Я знаю что”, “Мы подошли к окном” or “Она пришёл” followed by a space.
+
+- Under **Settings → Opal Typing → Corrections**, you can toggle **Russian commas** and **Russian grammar** separately. Turn on **Enable in apps** to use them in other programs.
+- Opal checks case after prepositions, adjective agreement, verb forms and the Russian endings “-тся” and “-ться” using an offline OpenCorpora dictionary.
+- For ambiguous sentences, turn on **Confirm corrections**. Press Shift twice to undo the last edit while the caret is still in place.
+- Processing stays on your computer. Use one autocorrect tool at a time.
+
+[Download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.6/Opal.exe) or update from **About**.
+
+[Словари и лицензии / Dictionary credits — OpenCorpora (CC BY-SA 3.0), FrequencyWords (CC BY-SA 4.0)](https://github.com/Falmz/smooth/blob/v0.7.6/crates/core/src/typing/WORDS.md)
+
 ## 0.7.5
 
 ### Русский

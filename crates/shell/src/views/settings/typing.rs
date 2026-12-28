@@ -44,6 +44,8 @@ pub(super) fn rows(l: &mut List) {
             l.toggle(tr("Switch keyboard layout"), tr("Fix ghbdtn → привет or руддщ → hello and switch between Russian and English"), t.layout, |c| c.typing.layout ^= true);
             l.toggle(tr("Mixed layouts"), tr("Repair words with both Cyrillic and Latin letters"), t.mixed_layout, |c| c.typing.mixed_layout ^= true);
             l.toggle(tr("Correct typos"), tr("Fix misspellings at the end of a word"), t.typos, |c| c.typing.typos ^= true);
+            l.toggle(tr("Russian commas"), tr("Add missing commas"), t.commas, |c| c.typing.commas ^= true);
+            l.toggle(tr("Russian grammar"), tr("Correct grammatical case and word endings"), t.grammar, |c| c.typing.grammar ^= true);
             l.toggle(tr("Spacing"), tr("Fix missing and extra spaces"), t.spaces, |c| c.typing.spaces ^= true);
             l.toggle(tr("Check the previous word"), tr("Use the next word to reconsider a correction"), t.second_look, |c| c.typing.second_look ^= true);
             l.toggle(tr("Capital letters"), tr("Capitalise the first word of a sentence"), t.capitals, |c| c.typing.capitals ^= true);

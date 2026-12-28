@@ -383,7 +383,7 @@ impl Worker {
         let mut verified = None;
         // Browser accessibility trees may first report an intermediate prefix of the
         // typed replacement. Undo is armed only once the entire change is visible.
-        for delay in [14, 18, 30, 40, 55, 60] {
+        for delay in [14, 18, 30, 40, 55, 60, 70, 90] {
             std::thread::sleep(Duration::from_millis(delay));
             if !fresh(seq) {
                 return;

@@ -4,9 +4,13 @@ use crate::config::Typing;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+mod approximate;
+mod morph;
+mod punctuation;
 mod spelling;
 #[cfg(test)]
 mod tests;
+mod verbs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -30,6 +34,7 @@ pub struct Prediction {
 
 #[derive(Debug, Default)]
 struct Lexicon {
+    search: [Vec<approximate::Entry>; 2],
     words: HashMap<&'static str, f32>,
     sorted: Vec<&'static str>,
     phrases: HashMap<&'static str, Vec<&'static str>>,
@@ -43,6 +48,9 @@ impl Lexicon {
             // Rank avoids giving the larger English corpus more influence in mixed text.
             for (rank, line) in list.lines().enumerate() {
                 if let Some((word, _)) = line.split_once(' ') {
+                    if word == "потомучто" {
+                        continue;
+                    }
                     lex.words.insert(word, (256.0 / (256.0 + rank as f32)).sqrt());
                 }
             }
@@ -65,6 +73,11 @@ impl Lexicon {
         }
         lex.sorted.extend(lex.words.keys().copied());
         lex.sorted.sort_unstable();
+        for &w in &lex.sorted {
+            if (4..=19).contains(&w.chars().count()) && w.chars().all(letter) {
+                lex.search[usize::from(w.is_ascii())].push(approximate::Entry::new(w, lex.words[w]));
+            }
+        }
         lex
     }
 

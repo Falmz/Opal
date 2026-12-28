@@ -23,9 +23,9 @@ $html = @'
 <!doctype html><meta charset="utf-8"><title>Opal Typing QA</title><style>p{margin:0}body{background:#24212b;color:#eee;font:18px Segoe UI;padding:18px}input,textarea,div[contenteditable]{box-sizing:border-box;display:block;font:18px Segoe UI;background:#393547;color:white;margin:9px auto;width:95%;border:1px solid #9686bf;border-radius:8px;padding:8px;white-space:pre-wrap;min-height:44px}</style>Opal Typing · проверка полей ввода
 
 <input aria-label="Opal QA input" value="првиет ">
-<textarea aria-label="Opal QA textarea">првиет </textarea>
-<div aria-label="Opal QA chat" contenteditable="true" role="textbox" aria-multiline="true"><p><span data-slate-string="true">првиет&nbsp;</span></p></div>
-<div aria-label="Opal QA rich" contenteditable="true">првиет&nbsp;</div>
+<textarea aria-label="Opal QA textarea">Мы подошли к окном </textarea>
+<div aria-label="Opal QA chat" contenteditable="true" role="textbox" aria-multiline="true"><p><span data-slate-string="true">Я уверен что&nbsp;</span></p></div>
+<div aria-label="Opal QA rich" contenteditable="true">Она пришёл&nbsp;</div>
 <input aria-label="Opal QA hint" value="hel">
 <input aria-label="Opal QA password" type="password" value="fixture">
 <input aria-label="Opal QA readonly" readonly value="fixture">
@@ -38,7 +38,11 @@ let el=nodes[i]; if(!el)return; el.focus();if(el.setSelectionRange)el.setSelecti
 }
 let i=0; const times=[1550,1550,2600,1800,1450,520,520,520]
 function advance(){step(i);if(i<times.length)setTimeout(advance,times[i++])}
-setTimeout(advance,550)
+function startWhenFocused(){
+ if(document.hidden || !document.hasFocus()){setTimeout(startWhenFocused,80);return}
+ setTimeout(advance,650)
+}
+startWhenFocused()
 </script>
 '@
 Add-Type -TypeDefinition @'
@@ -55,6 +59,7 @@ public delegate bool Check(IntPtr h,IntPtr data);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg,IntPtr w,IntPtr l);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int how);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 public static IntPtr Find(int pid,bool close) {
 IntPtr first=IntPtr.Zero;
 EnumWindows(delegate(IntPtr h,IntPtr data){
@@ -69,9 +74,9 @@ return true;},IntPtr.Zero);return first;
 try {
     [IO.File]::WriteAllText($fixture, $html, [Text.UTF8Encoding]::new($false))
     $argsList = @("--user-data-dir=""$profile""", "--no-first-run", "--no-default-browser-check",
-        "--disable-sync", "--disable-background-networking", "--disable-extensions",
+        "--force-renderer-accessibility=complete", "--disable-sync", "--disable-background-networking", "--disable-extensions",
         "--window-size=520,690", "--window-position=80,80", "--app=""$([uri]::new($fixture).AbsoluteUri)""")
-    $instance = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Hidden
+    $instance = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Normal
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($instance.HasExited) { throw "Private Chrome exited ($($instance.ExitCode))" }
@@ -81,6 +86,11 @@ try {
     if ($owner -eq [IntPtr]::Zero) { throw 'No browser fixture window' }
     $null = [FixtureWindows]::ShowWindow($owner, 9)
     $null = [FixtureWindows]::SetForegroundWindow($owner)
+    if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {
+        $null = (New-Object -ComObject WScript.Shell).AppActivate([int]$instance.Id)
+        Start-Sleep -Milliseconds 170
+    }
+    if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {throw 'Test window did not get focus'}
     $env:OPAL_QA_BROWSER_PID = $instance.Id
     & $bin browser_fields --ignored --nocapture --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw 'Browser checks failed' }

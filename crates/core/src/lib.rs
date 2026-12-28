@@ -19,6 +19,7 @@ pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod typing;
+pub mod typing_check;
 pub mod usage;
 
 pub use smooth_shapes::{color, geom, rect, Rect};

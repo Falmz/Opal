@@ -138,3 +138,145 @@ fn switches_are_independent() {
     cfg.typos = false;
     assert!(engine.correct("првиет", &cfg).is_none());
 }
+
+fn type_message(message: &str, cfg: &Typing) -> String {
+    let mut value = String::new();
+    let mut engine = Engine::default();
+    for token in message.split(' ') {
+        if !value.is_empty() {
+            value.push(' ')
+        }
+        value.push_str(token);
+        if let Some(f) = engine.correct(&value, cfg) {
+            assert!(value.ends_with(&f.original));
+            let unchanged = value.len() - f.original.len();
+            let undo = value.clone();
+            value.replace_range(unchanged.., &f.replacement);
+            assert_eq!(format!("{}{}", &value[..unchanged], f.original), undo);
+        }
+    }
+    value
+}
+
+#[test]
+fn agreement_and_case_use_the_nearest_phrase() {
+    let cfg = Typing::default();
+    for (s, e) in [
+        ("Дети подошли к магазином", "Дети подошли к магазину"),
+        ("Она пришёл на встречу", "Она пришла на встречу"),
+        ("За окном шумела высокий сосна", "За окном шумела высокая сосна"),
+        ("Мы решили что начнём завтра", "Мы решили, что начнём завтра"),
+        ("Мне нужно учится", "Мне нужно учиться"),
+        ("В комнате стояли новая стулья", "В комнате стояли новые стулья"),
+        ("Они работают и отдыхаю", "Они работают и отдыхают"),
+    ] {
+        assert_eq!(type_message(s, &cfg), e, "{s}")
+    }
+}
+
+#[test]
+fn grammar_and_commas_are_independent_and_protect_fields() {
+    let mut cfg = Typing { commas: false, ..Typing::default() };
+    assert_eq!(type_message("Я думаю что она решил задачу", &cfg), "Я думаю что она решила задачу");
+    cfg.commas = true;
+    cfg.grammar = false;
+    assert_eq!(type_message("Я думаю что она решил задачу", &cfg), "Я думаю, что она решил задачу");
+    cfg.grammar = true;
+    cfg.dictionary.push("окном".into());
+    cfg.dictionary.push("яркая".into());
+    let mut e = Engine::default();
+    for text in [
+        "Мы подошли к окном",
+        "Светило яркая солнце",
+        "Пароль: привет",
+        "У меня есть что сказать",
+        "Он и она согласились",
+        "В работе было трудно",
+        "Это была хорошая идея",
+        "Дети играют на улице",
+        "Мне нравится учиться",
+        "Дорога к школе",
+        "Только что приехали",
+        "Я считаю, что ты прав",
+        "Я думаю\nЧто",
+        "https://site.invalid/слово",
+        "Я пришёл из школы",
+    ] {
+        assert_eq!(e.correct(text, &cfg), None, "{text}");
+    }
+    for sep in [" ", "\u{a0}", "\u{202f}"] {
+        let text = format!("Я уверен{sep}что");
+        let f = e.correct(&text, &cfg).unwrap();
+        assert_eq!(format!("{}{}", text.strip_suffix(&f.original).unwrap(), f.replacement), format!("Я уверен,{sep}что"));
+    }
+}
+
+#[test]
+fn mixed_scripts_and_unusual_boundaries_are_safe() {
+    let mut engine = Engine::default();
+    let cfg = Typing::default();
+    let blocks = [
+        "📝",
+        "где",
+        "а",
+        "е",
+        "Hello",
+        "Я",
+        "же",
+        "она",
+        "работа",
+        "до",
+        "к",
+        "с",
+        "же",
+        "—",
+        "пишет",
+        "что",
+        "нет",
+        "вот",
+        "они",
+        "пошли",
+        "как",
+        "про",
+        "не",
+        "это",
+        "Мы",
+        "плюс",
+        "бежим",
+        "встреча",
+        "в",
+        "когда",
+        "были",
+        "мы",
+        "но",
+        "план",
+        "он",
+        "и",
+        "был",
+        "привет",
+    ];
+    let mut n = 17usize;
+    let mut text = String::new();
+    for i in 0..1400 {
+        n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+        if i % 11 == 0 {
+            text.clear()
+        }
+        if !text.is_empty() {
+            text.push(if i % 7 == 0 { '\u{a0}' } else { ' ' })
+        }
+        text.push_str(blocks[n % blocks.len()]);
+        if let Some(f) = engine.correct(&text, &cfg) {
+            assert!(text.ends_with(&f.original));
+        }
+    }
+}
+
+#[test]
+fn doubled_and_misplaced_commas_are_removed_only_with_strong_evidence() {
+    let cfg = Typing::default();
+    for (source, expected) in [("Она, читает", "Она читает"), ("Я, конечно, согласен", "Я, конечно, согласен"), ("Он, по-моему, знает", "Он, по-моему, знает"), ("Этот, журнал", "Этот журнал")]
+    {
+        assert_eq!(type_message(source, &cfg), expected, "{source}");
+    }
+}

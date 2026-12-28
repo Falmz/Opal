@@ -41,7 +41,8 @@ const HELP: &str = "Opal [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
-  --typing-credits  FrequencyWords (CC BY-SA 4.0)
+  --typing-check    score text from a JSON lines stream, offline
+  --typing-credits  dictionary sources and licenses
   --version";
 
 const HELP_RU: &str = "Opal [параметр]
@@ -52,7 +53,8 @@ const HELP_RU: &str = "Opal [параметр]
   --restore        вернуть панель задач Windows
   --install        установить программу и создать ярлык
   --uninstall      удалить установленную копию
-  --typing-credits  источники словарей и лицензия
+  --typing-check    проверить текст из потока JSON-строк без запуска панели
+  --typing-credits  источники словарей и лицензии
   --version        показать версию";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -62,6 +64,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    if first == "--typing-check" {
+        // This diagnostic must not load a profile, start the shell or register for keystrokes.
+        if let Err(e) = smooth_core::typing_check::run(std::io::stdin().lock(), std::io::stdout().lock()) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if matches!(first, "--render" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
