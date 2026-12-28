@@ -1,48 +1,13 @@
 //! Blend word pairs in written texts with the conversational model.
 //! Rows use the same word IDs as context.rs. Each edge packs a target and count.
 use super::context::{self, Word};
-use std::sync::OnceLock;
-
-struct Index {
-    data: &'static [u8],
-    usage: Vec<f32>,
-}
-
-impl Index {
-    fn get(en: bool) -> &'static Self {
-        static RU: OnceLock<Index> = OnceLock::new();
-        static EN: OnceLock<Index> = OnceLock::new();
-        let slot = if en { &EN } else { &RU };
-        slot.get_or_init(|| {
-            let data: &[u8] = if en { include_bytes!("en_written.bin") } else { include_bytes!("ru_written.bin") };
-            let usage = context::words(en)
-                .iter()
-                .map(|w| {
-                    let bin = context::usage(w.text).unwrap_or(1200);
-                    10.0f32.powf((250. - bin as f32) / 165.)
-                })
-                .collect();
-            Self { data, usage }
-        })
-    }
-    fn read(&self, i: usize) -> u32 {
-        u32::from_le_bytes(self.data[4 * i..4 * i + 4].try_into().unwrap())
-    }
-    fn pair(&self, first: usize, last: usize, id: usize) -> f32 {
-        let mut lo = first;
-        let mut hi = last;
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let item = self.read(mid);
-            match (item & 0x3ffff).cmp(&(id as u32)) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return (item >> 18) as f32,
-            }
-        }
-        0.
-    }
-}
+#[path = "written_table.rs"]
+mod table;
+use table::Index;
+#[path = "precision.rs"]
+pub(super) mod precision;
+#[path = "signals.rs"]
+mod signals;
 
 pub(super) struct Ranking {
     index: &'static Index,
@@ -50,6 +15,8 @@ pub(super) struct Ranking {
     last: usize,
     count: f32,
     style: f32,
+    mean: f32,
+    recent: usize,
     singular: bool,
     top: f32,
     second: f32,
@@ -97,7 +64,7 @@ impl Ranking {
             length += 1;
         }
         let style = if length >= 2 { (sum / length as f32 + peak) * 0.5 } else { -10. };
-        Self { index, first, last, count, style, singular, top: 0., second: 0., squares: 0., best: "", support: 0., written: 0. }
+        Self { index, first, last, count, style, recent: length, mean: sum / length.max(1) as f32, singular, top: 0., second: 0., squares: 0., best: "", support: 0., written: 0. }
     }
 
     pub fn add(&mut self, id: usize, word: Word, prior: f32, local: f32, pair: f32, standalone: bool) {

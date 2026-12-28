@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.ico binary
 crates/core/src/typing/*.bin binary
+crates/core/src/typing/*.vec binary
+crates/core/src/typing/*.pos binary
+crates/core/src/typing/*.weights binary

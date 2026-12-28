@@ -60,6 +60,7 @@ Turn on **Enable in apps** to use Opal Typing in compatible Windows editors. Use
 - Suggestions use the previous two words and common word combinations. Opal can offer a whole word after just two or three letters. Try “Can we book a fl” or “Нужно установить обн”. When several endings fit, Opal can offer the part they share. The [dictionaries and word statistics](crates/core/src/typing/WORDS.md) are built into the EXE.
 - Under **Corrections**, toggle **Russian commas** and **Russian grammar** independently. Type “Мы подошли к окном” and press Space to get “к окну”. Opal uses an [offline OpenCorpora dictionary](crates/core/src/typing/WORDS.md) to inflect words. Check the result in ambiguous sentences.
 - **Space** checks spelling, spacing and keyboard layout. Install both Russian and English keyboards in Windows for automatic layout switching.
+- After two or three letters, Opal weighs possible words using the start of the sentence and nearby words. If several words fit, it may wait for another letter.
 - **Tab** accepts a suggestion beside the caret. You can choose Right Arrow or Right Alt instead. **Esc** hides the suggestion. Enable **Confirm corrections** to review each change first.
 - **Double Shift** undoes or redoes the last correction while the caret remains in place. In **Controls**, you can enable undo with Backspace and switch layouts by tapping Ctrl.
 - In **Suggestions**, adjust opacity and choose from four effects. Colours follow Opal’s theme, including Wallpaper Engine colours. Eco mode disables animations.

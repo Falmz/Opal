@@ -8,7 +8,7 @@ fn pairs() -> &'static HashMap<&'static str, &'static str> {
     PAIRS.get_or_init(|| include_str!("collocations.txt").lines().filter_map(|line| line.split_once('|')).collect())
 }
 
-fn unique_tail(before: &str, prefix: &str, needs_context: bool) -> Option<&'static str> {
+pub(super) fn unique_tail(before: &str, prefix: &str, needs_context: bool) -> Option<&'static str> {
     let sentence = before.rsplit(['\r', '\n', '.', '!', '?', '…']).next()?;
     let mut words = sentence.split_whitespace().rev().take(2).map(|s| s.trim_matches([',', '"', '«', '»', '(', ')', ':']).to_lowercase());
     let last = words.next()?;
@@ -63,4 +63,17 @@ impl Candidate {
         }
         fallback
     }
+}
+
+/// Strong two-word cues for short messages. If several continuations
+/// match, leave the choice to the statistical models.
+pub(super) fn conversation(before: &str, prefix: &str) -> Option<&'static str> {
+    static TABLE: OnceLock<HashMap<&str, &str>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| include_str!("conversation.txt").lines().filter_map(|s| s.split_once('|')).collect());
+    let mut it = before.rsplit(['\r', '\n', '.', '!', '?', '…']).next()?.split_whitespace().rev().map(|w| w.trim_matches([',', '"', '«', '»', '(', ')', ':']).to_lowercase());
+    let last = it.next()?;
+    let lead = format!("{} {last}", it.next()?);
+    let mut suffixes = table.get(lead.as_str())?.split_whitespace().filter_map(|w| w.strip_prefix(prefix)).filter(|s| !s.is_empty());
+    let top = suffixes.next()?;
+    suffixes.next().is_none().then_some(top)
 }

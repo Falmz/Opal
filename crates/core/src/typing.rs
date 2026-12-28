@@ -306,9 +306,15 @@ impl Engine {
             }
         }
         let mut result = votes.finish(before, &prefix, has_context, cfg);
-        if !has_context && !result.keys.first().is_some_and(|&(key, weight)| key == ' ' && weight >= 0.4) {
-            if let Some(rank) = ranking {
+        if let Some(rank) = ranking.filter(|_| !has_context) {
+            let space = result.keys.first().filter(|&&(key, _)| key == ' ').map_or(0., |&(_, p)| p);
+            if space < 0.4 {
                 rank.refine(&prefix, standalone, &mut result.rest, cfg.sensitivity);
+                written::precision::apply(&rank, before, &prefix, &mut result.rest, cfg.sensitivity);
+            } else if standalone && len >= 4 && space < 0.8 && result.rest.is_empty() {
+                if let Some(tail) = written::precision::compound(&prefix, cfg.sensitivity) {
+                    tail.clone_into(&mut result.rest);
+                }
             }
         }
         result

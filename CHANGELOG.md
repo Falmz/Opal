@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.9
+
+### Русский
+
+**Opal Typing точнее подбирает слова по первым двум или трём буквам.** Если подходящих вариантов несколько, подсказка может появиться на одну букву позже.
+
+- Opal учитывает начало предложения и то, как часто соседние слова встречаются вместе. Это помогает отличить короткую реплику от фразы в длинном тексте.
+- В начале сообщения подсказки используют отдельные частоты для русского и английского языков. Личный словарь сохраняет приоритет.
+- Расчёты выполняются на компьютере. Скачивать отдельную модель не нужно.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.9/Opal.exe).
+
+### English
+
+**Opal Typing gives more accurate suggestions after the first two or three letters.** When several words fit, Opal may wait for one more letter.
+
+- Opal considers how the sentence starts and how often nearby words occur together. This helps it distinguish a short reply from a phrase in a longer passage.
+- At the start of a message, Opal uses separate word frequencies for Russian and English. Your personal dictionary still takes priority.
+- Suggestions run on your computer. The model is included in the app.
+
+Update from **Settings → About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.9/Opal.exe).
+
 ## 0.7.8
 
 ### Русский

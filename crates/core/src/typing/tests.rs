@@ -380,3 +380,28 @@ fn collocation_lists_are_sorted_and_well_formed() {
         assert!(!last.is_empty());
     }
 }
+
+#[test]
+fn precision_preserves_phrases_and_waits_on_ambiguous_prefixes() {
+    let cfg = Typing::default();
+    let off = Typing { suggestions: false, ..cfg.clone() };
+    let mut engine = Engine::default();
+    for (input, expected) in [("У меня нет врем", "ени"), ("Спас", "ибо"), ("приве", ""), ("в начале прошлого ве", ""), ("a glass of wa", "ter"), ("co", ""), ("по", "")]
+    {
+        let suggestion = engine.predict(input, &cfg);
+        let hidden = engine.predict(input, &off);
+        assert_eq!(suggestion.rest, expected, "{input}");
+        assert!(hidden.rest.is_empty());
+        assert_eq!(suggestion.keys, hidden.keys);
+    }
+}
+
+#[test]
+fn conversation_needs_one_unambiguous_match_in_this_sentence() {
+    use super::completion::conversation;
+    assert_eq!(conversation("Если будет ", "во"), Some("зможность"));
+    assert_eq!(conversation("A little ", "be"), Some("tter"));
+    assert_eq!(conversation("всё будет ", ""), None);
+    assert_eq!(conversation("A. Little ", "be"), None);
+    assert_eq!(conversation("если! будет ", "во"), None);
+}

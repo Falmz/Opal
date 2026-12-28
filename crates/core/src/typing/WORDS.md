@@ -21,6 +21,30 @@ Only single lowercase words of 1–28 letters in the respective alphabet are kep
 
 Русская и английская подборки FrequencyWords от Hermit Dave основаны на OpenSubtitles. Оставлены отдельные слова из строчных букв соответствующего алфавита длиной от 1 до 28 букв. Порядок и частоты сохранены. Исходные списки и эти подборки распространяются по CC BY-SA 4.0.
 
+## Completion confidence / Точность подсказок
+
+The [model generator](../../../../tools/build_typing_precision.py) and [Rust feature exporter](../../../../tools/typing_rows.rs) reuse the context, written and inflection data credited here (Tatoeba, FrequencyWords, Wikipedia and OpenCorpora). The additional training data comes from the following [Universal Dependencies](https://universaldependencies.org/) contributors and treebanks. Download the training files as indicated before running the generator. The script verifies the SHA-256 digest of each input.
+
+- [UD Russian GSD contributors](https://universaldependencies.org/treebanks/ru_gsd/), [r2.16 training file](https://raw.githubusercontent.com/UniversalDependencies/UD_Russian-GSD/r2.16/ru_gsd-ud-train.conllu) → `ru.train`.
+- [UD English EWT contributors](https://universaldependencies.org/treebanks/en_ewt/), [training file at c5baffd](https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/c5baffde1e106bcd828c520109eb905bfc3ac06f/en_ewt-ud-train.conllu) → `en.train`.
+- [UD Russian Taiga contributors](https://universaldependencies.org/treebanks/ru_taiga/), [r2.16 training parts a–e](https://github.com/UniversalDependencies/UD_Russian-Taiga/tree/r2.16) → save each `ru_taiga-ud-train-X.conllu` as `taigaX.train`, where X is a, b, c, d or e.
+
+The three UD sources and the adapted data files are available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The generator builds context vectors (`*.vec`), word classes and transition statistics (`*.pos`), usage weights (`*.weights`) and decision trees (`rank.bin`). Only the weights use Taiga. The trees learn from prefixes in GSD and EWT training sentences. The code and the original [conversation cues](conversation.txt) are part of Opal under GPL-3.0.
+
+Подсказки рассчитываются локально. Для генерации модели использованы открытые учебные разделы Universal Dependencies и перечисленные здесь словари Opal. Из частот слов и сочетаний получены векторы контекста и таблицы переходов между группами слов. Для обучения деревьев решений использованы русские примеры из GSD и английские из EWT. Корпус Taiga участвует только в расчёте весов слов. Производные файлы модели доступны по CC BY-SA 4.0. Разговорные сочетания и код распространяются вместе с Opal по GPL-3.0.
+
+
+### Short prefixes / Короткие начала слов
+
+The [calibration script](../../../../tools/build_completion_priors.py) builds `ru_completion.bin` and `en_completion.bin` from the weights above, the annotated Russian training files, Tatoeba sentence positions and corrected Russian text. Use Python 3.11 or later. Run `python tools/build_completion_priors.py TRAINING_DIRECTORY` after generating the weights. Keep the Russian UD training files in that directory and add these inputs. The script pins each export by SHA-256.
+
+- Tatoeba contributors, [Russian](https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2) → `rus.bz2` and [English](https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2) → `eng.bz2`, [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/).
+- [ai-forever and contributors, spellcheck_punctuation_benchmark](https://huggingface.co/datasets/ai-forever/spellcheck_punctuation_benchmark), MIT license (notice below). [MultidomainGold train](https://huggingface.co/datasets/ai-forever/spellcheck_punctuation_benchmark/resolve/efa1663eade2afd35c8569fb149f94751c3cbfc0/data/MultidomainGold/train.json) → `MultidomainGoldtrain.json` and [RUSpellRU train](https://huggingface.co/datasets/ai-forever/spellcheck_punctuation_benchmark/resolve/efa1663eade2afd35c8569fb149f94751c3cbfc0/data/RUSpellRU/train.json) → `RUSpellRUtrain.json`.
+
+Only the corrected training sentences contribute word counts. The two derived tables contain numerical weights and are shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+Для коротких начал слов Opal учитывает, как часто слово встречается в начале и внутри предложения. Для русского языка дополнительно учтены частоты в исправленных текстах из учебных разделов MultidomainGold и RUSpellRU. Генератор проверяет контрольные суммы исходных файлов. В таблицы входят только числовые веса. При вводе всё вычисляется на устройстве.
+
 ## Word completion / Подсказки целых слов
 
 [collocations.txt](collocations.txt) lists original English and Russian word combinations for Opal under GPL-3.0. Each line maps one or two preceding words to possible next words. The engine filters these options by the typed letters. This list is independent of the personal dictionary and does not store user input.
@@ -56,7 +80,7 @@ Opal builds its local word and phrase statistics using independent public source
 
 Указатель заголовков русского Викисловаря защищает редкие слова. Из базы Typos отобраны английские опечатки с одним вариантом замены. Списки дополнены лексикой из разных областей, включая программирование и игры.
 
-#### Typos · MIT
+#### Typos and ai-forever spellcheck_punctuation_benchmark · MIT
 
 Copyright (c) Individual contributors
 
