@@ -81,7 +81,7 @@ impl Lexicon {
                 target = personal.clone();
                 1.5
             } else {
-                self.words.get(target.as_str()).copied().unwrap_or_default()
+                self.words.get(target.as_str()).copied().or_else(|| super::context::lookup(&target).filter(|w| w.count >= 4).map(|_| 0.06)).unwrap_or_default()
             };
             // Three arbitrary letters often map to abbreviations in the other language.
             if target.chars().count() == 3 && score < 0.32 - 0.002 * cfg.sensitivity as f32 {
@@ -136,6 +136,24 @@ fn common_error(word: &str) -> Option<&'static str> {
         "recieve" => "receive",
         "definately" => "definitely",
         "thier" => "their",
+        "dont" => "don't",
+        "didnt" => "didn't",
+        "wouldnt" => "wouldn't",
+        "shouldnt" => "shouldn't",
+        "couldnt" => "couldn't",
+        "isnt" => "isn't",
+        "wasnt" => "wasn't",
+        "werent" => "weren't",
+        "arent" => "aren't",
+        "hasnt" => "hasn't",
+        "hadnt" => "hadn't",
+        "havent" => "haven't",
+        "youre" => "you're",
+        "theyre" => "they're",
+        "doesnt" => "doesn't",
+        "ive" => "I've",
+        "youve" => "you've",
+        "theyve" => "they've",
         _ => return None,
     })
 }
@@ -253,7 +271,7 @@ impl Lexicon {
 }
 
 impl Engine {
-    fn repair(&self, before: &str, token: &str, cfg: &Typing) -> Option<Fix> {
+    fn repair(&mut self, before: &str, token: &str, cfg: &Typing) -> Option<Fix> {
         let word = token.to_lowercase();
         let title = token.starts_with(char::is_uppercase);
         if matches!(
@@ -287,6 +305,28 @@ impl Engine {
         ) {
             return None;
         }
+        if cfg.typos && word.ends_with("тьс") {
+            let v = format!("{word}я");
+            if super::morph::is_verb(&v) {
+                return fix(before, token, &v, None, cfg);
+            }
+        }
+        if cfg.spaces {
+            if let Some(phrase) = super::vocabulary::separate(&word) {
+                return fix(before, token, &phrase, None, cfg);
+            }
+        }
+        if cfg.typos {
+            if let Some(spelling) = super::vocabulary::spelling(&word) {
+                if !title || starts_sentence(before) {
+                    return fix(before, token, spelling, None, cfg);
+                }
+            }
+            if word == "cant" && before.split_whitespace().next_back().is_some_and(|s| matches!(s.to_lowercase().as_str(), "i" | "he" | "you" | "she" | "it" | "they" | "we")) {
+                return fix(before, token, "can't", None, cfg);
+            }
+        }
+
         if cfg.spaces
             && matches!(
                 word.as_str(),
@@ -323,14 +363,70 @@ impl Engine {
         if cfg.grammar && word == "ихний" {
             return fix(before, token, "их", None, cfg);
         }
-        if cfg.grammar && word == "кампания" && before.split_whitespace().next_back().is_some_and(|word| word.to_lowercase() == "управляющая") {
+        if cfg.grammar
+            && word == "кампания"
+            && before.split_whitespace().next_back().is_some_and(|word| {
+                matches!(
+                    word.to_lowercase().as_str(),
+                    "управляющая"
+                        | "транспортная"
+                        | "страховая"
+                        | "торговая"
+                        | "производственная"
+                        | "клининговая"
+                        | "строительная"
+                        | "логистическая"
+                        | "международная"
+                        | "брокерская"
+                        | "аудиторская"
+                        | "инвестиционная"
+                        | "акционерная"
+                )
+            })
+        {
             return fix(before, token, "компания", None, cfg);
         }
         if cfg.grammar && word == "компания" && before.split_whitespace().next_back().is_some_and(|w| matches!(w.to_lowercase().as_str(), "предвыборная" | "избирательная" | "рекламная" | "посевная"))
         {
             return fix(before, token, "кампания", None, cfg);
         }
-        if !self.lex.words.contains_key(word.as_str()) && !super::morph::known(&word) {
+        let n = word.chars().count();
+        if cfg.grammar && !title {
+            if let Some(better) = super::vocabulary::confusion(before, &word) {
+                return fix(before, token, better, None, cfg);
+            }
+        }
+        if cfg.typos
+            && cfg.grammar
+            && n >= 4
+            && !word.is_ascii()
+            && word.chars().all(letter)
+            && (!title || starts_sentence(before))
+            && !self.lex.words.contains_key(word.as_str())
+            && !super::morph::known(&word)
+        {
+            if let Some(v) = super::morph::finish(&self.lex, before, &word) {
+                return fix(before, token, &v, None, cfg);
+            }
+        }
+        if super::vocabulary::term(&word) && !super::morph::known(&word) && !self.lex.words.contains_key(word.as_str()) {
+            return fix(before, token, &word, None, cfg);
+        }
+        let usage = super::context::usage(&word);
+        if cfg.layout
+            && n >= 4
+            && !title
+            && !word.is_ascii()
+            && before.split_whitespace().next_back().is_some_and(|w| w.is_ascii() && w.chars().all(letter))
+            && self.lex.words.get(word.as_str()).is_none_or(|p| *p < 0.15)
+        {
+            if let Some((target, Some(Language::En))) = self.lex.remap(&word, cfg) {
+                if super::context::Context::new(before, true).associations(&target).0 >= 3. {
+                    return fix(before, token, &target, Some(Language::En), cfg);
+                }
+            }
+        }
+        if !self.lex.words.contains_key(word.as_str()) && !super::morph::known(&word) && (n < 4 || usage.is_none()) {
             if let Some((target, layout)) = self.lex.remap(&word, cfg) {
                 return fix(before, token, &target, layout, cfg);
             }
@@ -346,92 +442,76 @@ impl Engine {
                 return fix(before, token, known, None, cfg);
             }
         }
-        if self.lex.words.contains_key(word.as_str()) || super::morph::known(&word) {
+        if super::guard::unusual_context(before, &word, usage) || super::guard::keep_spelling(before, &word) {
+            return fix(before, token, &word, None, cfg);
+        }
+        let known = self.lex.words.contains_key(word.as_str());
+        let seen = super::context::lookup(&word);
+        let natural = super::morph::known(&word);
+        let rare = seen.is_none_or(|w| w.count < 2) && usage.is_none_or(|u| u > 575);
+        // Very short strings often double as abbreviations. Require evidence
+        // from the actual neighbouring word before overriding a rare match.
+        if cfg.typos && !natural && !known && usage.is_some() && n >= 5 && seen.is_none_or(|w| w.count < 2) && !super::vocabulary::term(&word) {
+            if let Some(alt) = super::vocabulary::phonetic(&word, usage) {
+                return fix(before, token, alt, None, cfg);
+            }
+        }
+        if cfg.typos
+            && (2..=5).contains(&n)
+            && !super::vocabulary::term(&word)
+            && (!known || !natural)
+            && (!word.is_ascii() || n < 5 || usage.is_none())
+            && !title
+            && !before.trim().is_empty()
+            && seen.is_none_or(|w| w.count < 4)
+            && usage.is_none_or(|u| u > 520)
+        {
+            let ctx = super::context::Context::new(before, word.is_ascii());
+            if let Some((candidate, _)) = super::approximate::score(before, &word, cfg, false, None) {
+                let hits = ctx.associations(candidate);
+                if (hits.0 >= 3. || hits.1 > 0.) && ctx.associations(&word).0 == 0. && super::context::lookup(candidate).is_some_and(|w| w.count > 50) {
+                    return fix(before, token, candidate, None, cfg);
+                }
+            }
+        }
+        let listed = super::vocabulary::listed(&word);
+        if cfg.typos && !natural && !listed && n >= 3 && rare && (!word.is_ascii() || usage.is_none()) && (known || usage.is_some() || seen.is_some()) {
+            if let Some((candidate, score)) = super::approximate::score(before, &word, cfg, false, None) {
+                let strong = super::context::usage(candidate).is_some_and(|u| u + 225 < usage.unwrap_or(800));
+                let pair = super::context::Context::new(before, word.is_ascii()).associations(candidate).0;
+                if strong && (pair >= 1. && n >= 4 || n >= 5 && score > 1.5 && usage.is_none()) && score >= -3.0 && super::context::lookup(candidate).is_some_and(|w| w.count >= 15) {
+                    return fix(before, token, candidate, None, cfg);
+                }
+            }
+        }
+        if known || natural || n < 3 || listed && (n >= 5 || usage.is_some()) || (n >= 4 && usage.is_some()) || seen.is_some_and(|w| w.count >= 2 && n >= 4) {
             return fix(before, token, &word, None, cfg);
         }
         if cfg.grammar {
             if let Some(v) = super::verbs::verb(before, &word) {
                 return fix(before, token, &v, None, cfg);
             }
-            if cfg.typos {
+            if cfg.typos && n < 4 {
                 if let Some(v) = super::morph::finish(&self.lex, before, &word) {
                     return fix(before, token, &v, None, cfg);
                 }
             }
         }
-        // Participles and adverbial forms not present in the short frequency list.
-        if word.len() >= 10
-            && [
-                "ящих",
-                "ащих",
-                "ущих",
-                "ющих",
-                "имые",
-                "ыми",
-                "аяся",
-                "анная",
-                "енно",
-                "ена",
-                "нут",
-                "нуто",
-                "ются",
-                "авший",
-                "анные",
-                "енные",
-                "анный",
-                "енная",
-                "енное",
-                "енных",
-                "анных",
-                "ован",
-                "ована",
-                "ивая",
-                "вляя",
-                "уясь",
-                "аясь",
-                "вшие",
-                "ющая",
-                "емый",
-                "ество",
-                "ости",
-                "изма",
-                "изм",
-                "шись",
-                "ав",
-                "ив",
-                "ев",
-                "ание",
-                "ения",
-                "нию",
-                "вать",
-                "ский",
-                "нный",
-                "нную",
-                "нных",
-                "нном",
-                "вшей",
-                "вшего",
-                "ностью",
-                "ительно",
-                "анием",
-                "иями",
-                "ивших",
-                "ившись",
-                "ены",
-                "ано",
-                "аны",
-                "ено",
-                "ён",
-                "нута",
-                "нуты",
-                "вшая",
-                "нные",
-                "вших",
-            ]
-            .iter()
-            .any(|s| word.ends_with(s))
+        if !word.is_ascii() && n >= 6 && super::vocabulary::derived(&word) && self.lex.typo(before, &word, cfg, title).is_none() {
+            return fix(before, token, &word, None, cfg);
+        }
+        if word.is_ascii()
+            && n >= 7
+            && word.char_indices().skip(3).any(|(i, _)| {
+                let (x, y) = word.split_at(i);
+                y.len() >= 3
+                    && self.lex.words.contains_key(x)
+                    && self.lex.words.contains_key(y)
+                    && (super::vocabulary::term(x) || super::vocabulary::term(y))
+                    && !self.lex.joins.contains_key(word.as_str())
+            })
         {
-            return None;
+            return fix(before, token, &word, None, cfg);
         }
         if cfg.spaces {
             if let Some(phrase) = self.lex.separate(&word) {
@@ -439,25 +519,25 @@ impl Engine {
             }
         }
         if cfg.typos {
-            let suggested = self.lex.typo(before, &word, cfg, title);
-            if let Some(spelling) = suggested {
-                return fix(before, token, spelling, None, cfg);
-            }
-            if !title && cfg.layout && word.chars().count() >= 5 {
+            let guess = super::approximate::score(before, &word, cfg, false, Some(&mut self.review));
+            if !title && cfg.layout && word.chars().count() >= 4 && guess.is_none_or(|g| g.1 < -6.) && !word.chars().any(|c| "еыаоэяиюёу".contains(c)) {
                 let lang = if word.is_ascii() { Language::Ru } else { Language::En };
                 if let Some(raw) = word.chars().map(|c| convert(c, lang)).collect::<Option<String>>() {
                     if raw.chars().all(letter) {
-                        if let Some(to) = self.lex.typo(before, &raw, cfg, false) {
-                            return fix(before, token, to, Some(lang), cfg);
+                        if let Some((to, q)) = super::approximate::score(before, &raw, cfg, true, None) {
+                            if guess.is_none_or(|g| q > g.1 + 6.) {
+                                return fix(before, token, to, Some(lang), cfg);
+                            }
                         }
                     }
                 }
             }
-            if !title && (!before.is_empty() || word.len() >= 7) && (cfg.sensitivity > 65 || (word.chars().count() >= 6 && !word.ends_with("ка") && !word.ends_with("ки") && !word.ends_with("ер")))
-            {
-                if let Some(spelling) = self.lex.approximate(&word, cfg) {
-                    return fix(before, token, spelling, None, cfg);
-                }
+            if let Some((spelling, _)) = guess {
+                self.review.arm(before, spelling);
+                return fix(before, token, spelling, None, cfg);
+            }
+            if let Some(spelling) = self.lex.typo(before, &word, cfg, title) {
+                return fix(before, token, spelling, None, cfg);
             }
         }
         None
@@ -487,6 +567,8 @@ impl Engine {
         }
         if cfg.spaces
             && token == right
+            && !super::vocabulary::term(&left)
+            && !super::vocabulary::term(&right)
             && !mixed(&left)
             && !mixed(&right)
             && left.chars().all(letter)
@@ -510,6 +592,64 @@ impl Engine {
                 }
             }
         }
+        if cfg.typos
+            && current.is_none()
+            && !lead.ends_with(['.', '!', '?'])
+            && (2..=5).contains(&left.chars().count())
+            && (prev == left || starts_sentence(lead))
+            && left.chars().all(letter)
+            && right.chars().all(letter)
+            && left.is_ascii() == right.is_ascii()
+            && !super::vocabulary::term(&left)
+            && !super::guard::unusual_context(lead, &left, super::context::usage(&left))
+            && !protected(&left, cfg)
+            && (!left.is_ascii() || left.len() < 5 || super::context::usage(&left).is_none())
+            && !super::morph::known(&left)
+            && super::context::lookup(&left).is_none_or(|w| w.count < 3)
+            && super::context::usage(&left).is_none_or(|u| u > 500)
+        {
+            if let Some((candidate, _)) = super::approximate::score(lead, &left, cfg, false, None) {
+                let after = super::context::Context::new(candidate, candidate.is_ascii());
+                if after.associations(&right).0 >= 3. && super::context::lookup(candidate).is_some_and(|w| w.count > 40) {
+                    return fix(lead, pair, &format!("{candidate} {token}"), None, cfg);
+                }
+            }
+        }
+        if current.is_none()
+            && cfg.grammar
+            && left == "of"
+            && (right.ends_with("ed")
+                || matches!(
+                    right.as_str(),
+                    "been"
+                        | "done"
+                        | "gone"
+                        | "come"
+                        | "taken"
+                        | "given"
+                        | "seen"
+                        | "had"
+                        | "made"
+                        | "known"
+                        | "left"
+                        | "lost"
+                        | "written"
+                        | "said"
+                        | "read"
+                        | "bought"
+                        | "thought"
+                        | "found"
+                        | "heard"
+                        | "kept"
+                        | "sent"
+                        | "put"
+                        | "got"
+                        | "gotten"
+                ))
+            && lead.split_whitespace().next_back().is_some_and(|v| matches!(v.to_lowercase().as_str(), "would" | "should" | "might" | "could" | "must" | "wouldn't" | "couldn't" | "shouldn't"))
+        {
+            return fix(lead, pair, &format!("have {token}"), None, cfg);
+        }
         if current.is_none() && cfg.typos && self.lex.words.contains_key(right.as_str()) && prev == left {
             if let Some(intended) = self.lex.revise(lead, &left, &right) {
                 return fix(lead, pair, &format!("{intended} {token}"), None, cfg);
@@ -521,11 +661,55 @@ impl Engine {
     /// Apply word and sentence changes as one reversible edit. Keep the original
     /// suffix literal so the editor can reject it if the caret or text has moved.
     pub fn correct(&mut self, text: &str, cfg: &Typing) -> Option<Fix> {
+        let review = std::mem::take(&mut self.review);
+        if cfg.layout {
+            if let Some(part) = text
+                .split_whitespace()
+                .next_back()
+                .filter(|w| w.contains('.') && w.len() >= 7 && w.len() <= 20 && w.chars().all(|c| c == '.' || c.is_ascii_lowercase()) && !w.contains(['a', 'e', 'i', 'o', 'u']) && !protected(w, cfg))
+            {
+                // A period can be the Russian key ю. Keep the same exclusions
+                // as regular tokens (including sensitive field labels).
+                let lead = text.strip_suffix(part)?;
+                split(lead)?;
+                if let Some((target, Some(Language::Ru))) = self.lex.remap(part, cfg) {
+                    if self.lex.words.get(target.as_str()).is_some_and(|p| *p > 0.16) {
+                        return fix(lead, part, &target, Some(Language::Ru), cfg);
+                    }
+                }
+            }
+        }
+        let stripped = text.trim_end_matches([',', '!', '?', '.', '»', '”', ')', '…']);
+        if stripped != text && !stripped.ends_with(char::is_whitespace) && stripped.split_whitespace().next_back().is_some_and(|t| t.trim_start_matches(['«', '“', '(']).chars().all(letter)) {
+            let (_, bare) = split(stripped)?;
+            if bare.chars().skip(1).any(char::is_uppercase) || protected(&bare.to_lowercase(), cfg) {
+                return None;
+            }
+            let before = &stripped[..stripped.len() - bare.len()];
+            let mut f = self.repair(before, bare, cfg)?;
+            f.original.push_str(&text[stripped.len()..]);
+            f.replacement.push_str(&text[stripped.len()..]);
+            return Some(f);
+        }
         let (before, token) = split(text)?;
+        if cfg.typos && token.chars().count() >= 4 && token.chars().take(2).all(char::is_uppercase) && token.chars().skip(2).all(char::is_lowercase) {
+            let lower = token.to_lowercase();
+            if self.lex.words.contains_key(lower.as_str()) && !protected(&lower, cfg) {
+                return fix(before, token, &lower, None, cfg);
+            }
+        }
         if token.is_empty() || (token.ends_with(',') && !token.is_ascii()) || token.chars().skip(1).any(char::is_uppercase) || protected(&token.to_lowercase(), cfg) {
             return None;
         }
         let current = self.repair(before, token, cfg);
+        if cfg.second_look && cfg.typos && current.is_none() && token.chars().all(char::is_lowercase) {
+            if let Some((lead, prev)) = before.strip_suffix(' ').and_then(split) {
+                let old = prev.to_lowercase();
+                if let Some(better) = review.alternative(lead, &old, token).filter(|_| !protected(&old, cfg)) {
+                    return fix(lead, &text[lead.len()..], &format!("{better} {token}"), None, cfg);
+                }
+            }
+        }
         let basic = if cfg.spaces || cfg.second_look { self.reconsider(text, before, token, cfg, current.as_ref()).or(current) } else { current };
         if !cfg.grammar && !cfg.commas {
             return basic;
@@ -544,7 +728,12 @@ impl Engine {
                     updated = Some(format!("{head}{word}"));
                 } else if let Some(lead) = head.strip_suffix([' ', '\u{a0}', '\u{202f}']).and_then(split) {
                     let (prefix, a) = lead;
-                    if a.chars().all(letter) && !a.chars().skip(1).any(char::is_uppercase) && !protected(&a.to_lowercase(), cfg) {
+                    if super::morph::is_noun(tail)
+                        && (tail.chars().count() > 3 || self.lex.words.contains_key(lower.as_str()))
+                        && a.chars().all(letter)
+                        && !a.chars().skip(1).any(char::is_uppercase)
+                        && !protected(&a.to_lowercase(), cfg)
+                    {
                         let mut adjective = word;
                         if a.starts_with(char::is_uppercase) {
                             let c = adjective.chars().next()?;
@@ -558,6 +747,12 @@ impl Engine {
             } else if let Some(v) = super::verbs::verb(head, &lower) {
                 updated = Some(format!("{head}{v}"));
             }
+        }
+        if updated.as_ref().is_some_and(|v| super::guard::preserve(head, &lower, v.split_whitespace().next_back().unwrap_or_default())) {
+            updated = None
+        }
+        if updated.is_some() && basic.is_some() && start < head.len() {
+            return basic;
         }
         if let Some(v) = updated {
             value = v

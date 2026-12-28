@@ -5,12 +5,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 mod approximate;
+mod context;
+mod guard;
 mod morph;
 mod punctuation;
 mod spelling;
 #[cfg(test)]
 mod tests;
 mod verbs;
+mod vocabulary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -34,9 +37,7 @@ pub struct Prediction {
 
 #[derive(Debug, Default)]
 struct Lexicon {
-    search: [Vec<approximate::Entry>; 2],
     words: HashMap<&'static str, f32>,
-    sorted: Vec<&'static str>,
     phrases: HashMap<&'static str, Vec<&'static str>>,
     joins: HashMap<String, String>,
 }
@@ -71,13 +72,6 @@ impl Lexicon {
                 }
             }
         }
-        lex.sorted.extend(lex.words.keys().copied());
-        lex.sorted.sort_unstable();
-        for &w in &lex.sorted {
-            if (4..=19).contains(&w.chars().count()) && w.chars().all(letter) {
-                lex.search[usize::from(w.is_ascii())].push(approximate::Entry::new(w, lex.words[w]));
-            }
-        }
         lex
     }
 
@@ -102,23 +96,18 @@ impl Lexicon {
             lead = rest.into();
         }
     }
-
-    fn matching(&self, prefix: &str) -> &[&'static str] {
-        let start = self.sorted.partition_point(|w| *w < prefix);
-        let rest = &self.sorted[start..];
-        &rest[..rest.partition_point(|w| w.starts_with(prefix))]
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Engine {
+    review: approximate::Review,
     lex: Arc<Lexicon>,
 }
 
 impl Default for Engine {
     fn default() -> Self {
         static BASE: OnceLock<Arc<Lexicon>> = OnceLock::new();
-        Self { lex: BASE.get_or_init(|| Arc::new(Lexicon::new())).clone() }
+        Self { review: approximate::Review::default(), lex: BASE.get_or_init(|| Arc::new(Lexicon::new())).clone() }
     }
 }
 
@@ -138,7 +127,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
         return None;
     }
     let before = &text[..text.len() - head.len()];
-    let prev = before.split_whitespace().next_back().unwrap_or_default();
+    let prev = text[..n].split_whitespace().next_back().unwrap_or_default();
     if matches!(prev.to_lowercase().trim_end_matches([':', '=']), "password" | "пароль" | "token" | "токен" | "pin" | "пин" | "secret") {
         return None;
     }
@@ -168,6 +157,8 @@ struct Votes {
     total: f32,
     best: String,
     top: f32,
+    second: f32,
+    short: Vec<(&'static str, f32)>,
 }
 
 impl Votes {
@@ -176,19 +167,57 @@ impl Votes {
         *self.by_key.entry(key).or_default() += weight;
         self.total += weight;
         if weight > self.top {
+            self.second = self.top;
             self.best = rest.into();
             self.top = weight;
+        } else if weight > self.second {
+            self.second = weight;
         }
     }
-    fn finish(self, prefix_len: usize, in_context: bool, cfg: &Typing) -> Prediction {
+    fn finish(mut self, prefix_len: usize, in_context: bool, prior: bool, cfg: &Typing) -> Prediction {
         if self.total <= 0.0 {
             return Prediction::default();
         }
         let mut keys: Vec<_> = self.by_key.into_iter().map(|(c, weight)| (c, weight / self.total)).collect();
         keys.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
-        let enough = in_context || prefix_len >= 3;
-        let threshold = (0.53 - cfg.sensitivity as f32 * 0.003).clamp(0.23, 0.53);
-        let offer = enough && cfg.suggestions && self.best.chars().count() >= 2 && self.top / self.total >= threshold;
+        let flexible = (cfg.sensitivity as f32 - 50.) * 0.003;
+        let certainty = self.top / self.total;
+        let margin = self.second / self.top;
+        let mut enough = if in_context {
+            certainty > 0.36 - flexible
+        } else {
+            match prefix_len {
+                0 | 1 => false,
+                2 if !prior => false,
+                3 if !prior => certainty > 0.13 - flexible && margin < 0.86 + flexible,
+                2 | 3 => certainty > 0.33 - flexible && margin < 0.55 + flexible,
+                _ => certainty > 0.12 - flexible && margin < 0.94 + flexible,
+            }
+        };
+        if !in_context && prior && !self.short.is_empty() {
+            // Closely related inflected words may split the vote. Offer their
+            // shared stem when the full form isn't sufficiently certain.
+            let (next, mass) = keys[0];
+            if next != ' ' && mass > 0.42 - flexible && (!enough || certainty < 0.5) {
+                self.short.retain(|(s, _)| s.starts_with(next));
+                if let Some(&(top, _)) = self.short.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+                    let mut common = next.len_utf8();
+                    for (idx, ch) in top.char_indices().skip(1) {
+                        let end = idx + ch.len_utf8();
+                        let support: f32 = self.short.iter().filter(|(s, _)| s.starts_with(&top[..end])).map(|(_, v)| v).sum();
+                        if support < mass * self.total * 0.72 {
+                            break;
+                        }
+                        common = end;
+                    }
+                    self.best = top[..common].to_owned();
+                    enough = true;
+                }
+            }
+        }
+        let tail = self.best.chars().count();
+        let useful = tail >= 2 || tail == 1 && (prior && (prefix_len <= 3 || prefix_len >= 5) || prefix_len >= 6);
+        let offer = cfg.suggestions && useful && enough;
         Prediction { rest: if offer { self.best } else { String::new() }, keys }
     }
 }
@@ -216,24 +245,46 @@ impl Engine {
             }
             has_context = true;
             let completion = if cfg.phrases { phrase } else { head };
-            votes.add(&completion[prefix.len()..], 64.0);
+            votes.add(&completion[prefix.len()..], 4000.0);
         }
         if !prefix.is_empty() {
-            for &w in self.lex.matching(&prefix) {
-                let quality = self.lex.words[w];
-                let weight = quality * quality * common_completion(w);
+            let context = context::Context::new(before, prefix.is_ascii());
+            let strength = (5000. / (1000. + context.prev_count)).sqrt();
+            for (entry, b, t) in context.candidates(&prefix) {
+                let w = entry.text;
+                if w.len() == prefix.len() && len < 4 {
+                    continue;
+                }
+                let n = entry.count as f32;
+                let freq = if entry.rank == 0 { 0.0 } else { 1. / (120. + entry.rank as f32) };
+                let backoff = (freq * 14. + n.sqrt() * 0.00025).max(0.00015);
+                let salience = (1. + context.prev_count * n / 7_000_000.).sqrt();
+                let local = (b * 0.036 * strength / salience + t.sqrt() * t.sqrt().sqrt() * 0.32) / (1. + n * 0.00003);
+                let preference = if len >= 4 {
+                    if entry.rank > 0 && entry.rank <= 60000 {
+                        1.0
+                    } else {
+                        0.55
+                    }
+                } else {
+                    1.0
+                };
+                let weight = (backoff + local) * common_completion(w) * preference;
+                if (2..=3).contains(&len) && !before.is_empty() {
+                    votes.short.push((&w[prefix.len()..], weight));
+                }
                 votes.add(&w[prefix.len()..], weight);
             }
             // A custom spelling can have internal capitals, e.g. BatteryHub.
             if len >= 2 {
                 for w in cfg.dictionary.iter().filter(|w| personal(w)) {
                     if w.to_lowercase().starts_with(&prefix) {
-                        votes.add(&w[prefix.len()..], 18.0);
+                        votes.add(&w[prefix.len()..], 2000.0);
                         has_context = true;
                     }
                 }
             }
         }
-        votes.finish(len, has_context, cfg)
+        votes.finish(len, has_context, !before.trim().is_empty(), cfg)
     }
 }

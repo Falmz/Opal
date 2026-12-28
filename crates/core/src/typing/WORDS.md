@@ -20,3 +20,43 @@
 Only single lowercase words of 1–28 letters in the respective alphabet are kept, in source order with their original counts. The Opal Typing implementation, supplementary vocabulary and phrase rules remain part of Opal under GPL-3.0.
 
 Русская и английская подборки FrequencyWords от Hermit Dave основаны на OpenSubtitles. Оставлены отдельные слова из строчных букв соответствующего алфавита длиной от 1 до 28 букв. Порядок и частоты сохранены. Исходные списки и эти подборки распространяются по CC BY-SA 4.0.
+
+## Context and usage / Контекст и частоты
+
+Opal builds its local word and phrase statistics using independent public sources. The 0.7.7 tables do not contain personal typing logs or the Axel Keys model. External evaluation data is kept separate from dictionary generation.
+
+- [Tatoeba](https://tatoeba.org/en/downloads), contributors to the English and Russian sentence collections, [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/). [Russian export](https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2), [English export](https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2), 2026-12-26 snapshots. Tatoeba sentences were tokenised and reduced to word and adjacent pair/triple counts. No complete sentences are stored by the model.
+- FrequencyWords (credited above), [Russian full](https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/ru/ru_full.txt) and [English full](https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/en/en_full.txt). The adapted vocabulary, rank and context files `{ru,en}_context.{txt,bin}` are distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). [Generator and source checksums](../../../../tools/build_typing_context.py).
+- [wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/) by Robyn Speer and contributors. [Data sources and credits](https://github.com/rspeer/wordfreq#license). [Usage table generator](../../../../tools/build_typing_usage.py) converts the Russian and English lists to 48-bit fingerprints and frequency bins. The derived data in `usage.bin` is under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Sources include the Leeds Internet Corpus, Wikipedia, ParaCrawl, OPUS OpenSubtitles 2018 (OpenSubtitles), and the freely available [SUBTLEX](https://crr.ugent.be/programs-data/subtitle-frequencies) word lists by Marc Brysbaert and collaborators.
+
+Для подбора продолжения используются частоты слов и сочетаний из русской и английской коллекций Tatoeba и списков FrequencyWords. Таблица wordfreq помогает отличать опечатки от редких слов. Модель встроена в программу и работает без доступа к сети. Повторное создание таблиц требует исходных файлов указанных версий. Наборы для оценки качества не участвуют в создании этих таблиц.
+
+### Spelling data / Орфография
+
+- [Russian Wiktionary contributors](https://ru.wiktionary.org/), [2026-12 title export](https://dumps.wikimedia.org/ruwiktionary/20261201/), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The adapted `ru_titles.bin` is a membership index of single-word titles in Cyrillic, converted to lowercase and stored as fingerprints. [Generator](../../../../tools/build_typing_titles.py).
+- [Typos contributors, English dictionary](https://github.com/crate-ci/typos/blob/b41eb62e9a8096c9ba6636e2365d3f56018a203c/crates/typos-dict/assets/words.csv). [Generator](../../../../tools/build_typing_typos.py) filters the dictionary to unambiguous alphabetic corrections and groups variants by headword in `english_typos.txt`. Distributed under the MIT license below.
+- The supplementary spelling and community lists are original additions to Opal. No exam items or evaluation scripts are loaded by the app.
+
+Указатель заголовков русского Викисловаря защищает редкие слова. Из базы Typos отобраны английские опечатки с одним вариантом замены. Списки дополнены лексикой из разных областей, включая программирование и игры.
+
+#### Typos · MIT
+
+Copyright (c) Individual contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

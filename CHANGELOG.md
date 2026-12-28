@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.7
+
+### Русский
+
+**Opal Typing точнее подсказывает слова на русском и английском.** Начните вводить «Нужно подготовить докум» или «Can you help me with my homew». Подсказки учитывают два предыдущих слова. Если вероятны разные окончания, можно принять общую часть слова и дописать окончание самостоятельно.
+
+- Подсказка принимается клавишей Tab или выбранной в настройках клавишей. Чувствительность настраивается в разделе **Настройки → Opal Typing**.
+- Исправление опечаток теперь учитывает соседние клавиши, повторные нажатия и несколько ошибок в одном слове. При включённом повторном анализе следующее слово может уточнить предыдущую замену.
+- Добавлена защита редких слов, технической и разговорной лексики. Если подсказка ошибочна, отмените последнюю замену двойным нажатием Shift, пока курсор на месте.
+- Все словари встроены в EXE. Для работы подсказок не нужны интернет, учётная запись или отдельная загрузка модели.
+
+Для обновления откройте **О программе** или [скачайте Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.7/Opal.exe).
+
+### English
+
+**Opal Typing now uses the previous two words to suggest English and Russian completions.** Try typing “Can you help me with my homew” or “Нужно подготовить докум”. When several endings are plausible, Opal can suggest just the part they have in common.
+
+- Accept a suggestion with Tab or your chosen key. Adjust sensitivity in **Settings → Opal Typing**.
+- Typo correction accounts for neighbouring keys, repeated keystrokes and multiple errors in one word. With second look enabled, the next word can help refine an earlier correction.
+- Extra vocabulary helps protect uncommon words, technical terms and slang. To undo the last replacement, press Shift twice while the caret is still in place.
+- All dictionaries are built into the EXE. Suggestions run offline without an account or a separate model download.
+
+Update from **About** or [download Opal.exe](https://github.com/Falmz/smooth/releases/download/v0.7.7/Opal.exe).
+
+[Словари и лицензии / Dictionary sources and licences](https://github.com/Falmz/smooth/blob/v0.7.7/crates/core/src/typing/WORDS.md)
+
 ## 0.7.6
 
 ### Русский

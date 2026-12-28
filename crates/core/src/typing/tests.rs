@@ -280,3 +280,53 @@ fn doubled_and_misplaced_commas_are_removed_only_with_strong_evidence() {
         assert_eq!(type_message(source, &cfg), expected, "{source}");
     }
 }
+
+#[test]
+fn contextual_suggestions_follow_the_text_and_settings() {
+    let mut e = Engine::default();
+    let mut cfg = Typing::default();
+    for (sample, tail) in [("Can you help me with my homew", "ork"), ("Нужно подготовить докум", "енты"), ("The sun is shin", "ing"), ("У меня есть воп", "рос"), ("Завтра я отправлю сообщ", "ение")]
+    {
+        let result = e.predict(sample, &cfg);
+        assert_eq!(result.rest, tail, "{sample}");
+        assert!((result.keys.iter().map(|(_, x)| x).sum::<f32>() - 1.).abs() < 0.0001);
+    }
+    cfg.suggestions = false;
+    assert!(e.predict("Can you help me with my homew", &cfg).rest.is_empty());
+    for sample in ["token: homew", "пин: сообщ", "HTTP://example.org/homew", "C:\\work\\homew", "me@email.ex"] {
+        let p = e.predict(sample, &Typing::default());
+        assert!(p.rest.is_empty() && p.keys.is_empty(), "{sample}");
+    }
+}
+
+#[test]
+fn punctuation_keeps_literal_suffix_and_private_labels() {
+    let cfg = Typing::default();
+    let mut e = Engine::default();
+    for text in ["пароль rjvgm.nth", "пин: rjvgm.nth", "token: teh!", "пароль: привте!", "token: «првиет»", "user@example.org", "https://site.invalid/teh!", "Я rjvgm.nth   "]
+    {
+        assert_eq!(e.correct(text, &cfg), None, "{text}");
+    }
+    for (sample, want) in [
+        ("Напиши «привте»", "Напиши «привет»"),
+        ("I should of finished", "I should have finished"),
+        ("I would of course agree", "I would of course agree"),
+        ("Он хочет ей нравиться", "Он хочет ей нравиться"),
+        ("I need some advice", "I need some advice"),
+        ("Спасибо за ссылку!", "Спасибо за ссылку!"),
+    ] {
+        assert_eq!(type_message(sample, &cfg), want, "{sample}");
+    }
+}
+
+#[test]
+fn dictionary_order_and_context_counts_are_stable() {
+    for en in [false, true] {
+        let words = super::context::words(en);
+        assert!(words.len() > 100000 && words.windows(2).all(|a| a[0].text < a[1].text));
+    }
+    let counts = super::context::Context::new("I would ", true).associations("like");
+    assert!(counts.0 > 0. && counts.1 > 0.);
+    assert!(super::context::usage("ordinary").is_some());
+    assert!(super::vocabulary::listed("город"));
+}

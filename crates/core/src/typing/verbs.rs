@@ -288,6 +288,7 @@ pub(super) fn verb(before: &str, word: &str) -> Option<String> {
     let lower: Vec<_> = clause.split_whitespace().rev().take(8).map(str::to_lowercase).collect();
     let words: Vec<_> = lower.iter().map(String::as_str).collect();
     let nearby = skip_adverbs(&words);
+    let nearby = if token == "нравиться" && nearby.first() == Some(&"это") { skip_adverbs(&nearby[1..]) } else { nearby };
     let Some(&prev) = nearby.first() else { return typo };
     if reflexive && (expects_infinitive(prev) || matches!(prev, "были" | "был" | "была" | "было") && nearby.get(1).is_some_and(|s| expects_infinitive(s))) {
         if token.ends_with("ться") {
