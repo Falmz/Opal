@@ -27,6 +27,17 @@ Only single lowercase words of 1–28 letters in the respective alphabet are kep
 
 В [collocations.txt](collocations.txt) собраны русские и английские словосочетания, составленные для Opal. Перед вертикальной чертой записано одно или два слова, за ней — возможные продолжения. Программа учитывает только те варианты, которые начинаются с уже введённых букв.
 
+## Written language / Письменная речь
+
+[Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia), 1 November 2023 snapshot, by Wikipedia contributors, via Wikimedia. Source material used under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
+- [Russian Wikipedia](https://ru.wikipedia.org/) · [source shard](https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.ru/train-00007-of-00021.parquet) → [ru_written.bin](ru_written.bin).
+- [English Wikipedia](https://en.wikipedia.org/) · [source shard](https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en/train-00007-of-00041.parquet) → [en_written.bin](en_written.bin).
+
+[Build script and checksums](../../../../tools/build_typing_written.py) · [word pair counter](../../../../tools/count_written.rs). The script lowercases alphabetic tokens, uses the vocabulary IDs of the corresponding context table, counts adjacent pairs within paragraphs and drops pairs seen just once. Counts saturate at 16,383. The adapted tables are available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Regenerate them when changing the vocabulary or word order of the corresponding context table.
+
+Участники русской и английской Википедии предоставили исходные тексты на условиях CC BY-SA 3.0. Из двух файлов снимка от 1 ноября 2023 года получены частоты слов и соседних пар. Одиночные сочетания отфильтрованы. Полученные таблицы распространяются по CC BY-SA 4.0. В них нет статей целиком или личных сообщений пользователей.
+
 ## Context and usage / Контекст и частоты
 
 Opal builds its local word and phrase statistics using independent public sources. The 0.7.7 tables do not contain personal typing logs or the Axel Keys model. External evaluation data is kept separate from dictionary generation.

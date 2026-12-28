@@ -15,6 +15,7 @@ mod spelling;
 mod tests;
 mod verbs;
 mod vocabulary;
+mod written;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -255,10 +256,13 @@ impl Engine {
             let completion = if cfg.phrases { phrase } else { head };
             votes.add(&completion[prefix.len()..], 4000.0);
         }
+        let standalone = before.trim().is_empty();
+        let mut ranking = (cfg.suggestions && !has_context && len >= 2).then(|| written::Ranking::new(before, prefix.is_ascii()));
         if !prefix.is_empty() {
             let context = context::Context::new(before, prefix.is_ascii());
             let strength = (5000. / (1000. + context.prev_count)).sqrt();
-            for (entry, b, t) in context.candidates(&prefix) {
+            let start = context::words(prefix.is_ascii()).partition_point(|w| w.text < prefix.as_str());
+            for (i, (entry, b, t)) in context.candidates(&prefix).enumerate() {
                 let w = entry.text;
                 if w.len() == prefix.len() && len < 4 {
                     continue;
@@ -268,6 +272,11 @@ impl Engine {
                 let backoff = (freq * 14. + n.sqrt() * 0.00025).max(0.00015);
                 let salience = (1. + context.prev_count * n / 7_000_000.).sqrt();
                 let local = (b * 0.036 * strength / salience + t.sqrt() * t.sqrt().sqrt() * 0.32) / (1. + n * 0.00003);
+                if let Some(rank) = &mut ranking {
+                    if w.len() > prefix.len() {
+                        rank.add(start + i, entry, backoff, local, b, standalone);
+                    }
+                }
                 let preference = if len >= 4 {
                     if entry.rank > 0 && entry.rank <= 60000 {
                         1.0
@@ -296,6 +305,12 @@ impl Engine {
                 }
             }
         }
-        votes.finish(before, &prefix, has_context, cfg)
+        let mut result = votes.finish(before, &prefix, has_context, cfg);
+        if !has_context && !result.keys.first().is_some_and(|&(key, weight)| key == ' ' && weight >= 0.4) {
+            if let Some(rank) = ranking {
+                rank.refine(&prefix, standalone, &mut result.rest, cfg.sensitivity);
+            }
+        }
+        result
     }
 }
