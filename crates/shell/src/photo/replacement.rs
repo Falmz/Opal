@@ -35,6 +35,7 @@ struct Line {
     color: [u8; 3],
     x: i32,
     baseline: i32,
+    edge_scale: f32,
     right: u32,
     stop: u32,
     ceiling: u32,
@@ -83,7 +84,9 @@ fn match_font(src: &Pixels, words: &[TextWord], index: usize, ink: &Ink) -> Opti
     let word = &words[index];
     let face = Typeface::estimate(&word.text, &ink.alpha, ink.w, ink.h)?;
     let own = |f: Typeface| f.error(&word.text, &ink.alpha, ink.w, ink.h);
-    if own(face) < 0.04 && word.text.chars().count() > 2 {
+    let primary = own(face);
+    let short = word.text.chars().count() < 3;
+    if primary < 0.015 && !short {
         return Some(face);
     }
     let left = words[..=index].iter().rposition(|w| w.separator == "\r\n").unwrap_or(0);
@@ -100,27 +103,49 @@ fn match_font(src: &Pixels, words: &[TextWord], index: usize, ink: &Ink) -> Opti
         let Some(ty) = Typeface::estimate(t, &other.alpha, other.w, other.h) else {
             continue;
         };
-        if ty.size.abs_diff(face.size) > 4 && word.text.chars().count() > 2 {
+        if ty.size.abs_diff(face.size) > 4 && !short {
             continue;
         }
-        examples.push((ty, t, other));
-    }
-    let loss = |f: Typeface| {
-        let mut cost = own(f) * if word.text.chars().count() < 3 { 0.35 } else { 1.3 };
-        for (_, text, c) in &examples {
-            cost += f.error(text, &c.alpha, c.w, c.h);
+        let reference = ty.error(t, &other.alpha, other.w, other.h);
+        // A heading, link or bold emphasis can share its neighbour's colour.
+        // Ignore neighbours whose outlines do not suit the selected word.
+        if !short && own(ty) > primary + 0.12 && face.error(t, &other.alpha, other.w, other.h) > reference + 0.12 {
+            continue;
         }
-        cost
-    };
-    let mut best = face;
-    let mut best_loss = loss(face);
-    for &(candidate, _, _) in &examples {
-        if candidate != face && candidate != best {
-            let err = loss(candidate);
-            if err < best_loss {
-                best_loss = err;
-                best = candidate;
+        examples.push((ty, t, other, reference));
+    }
+    if examples.is_empty() {
+        return Some(face);
+    }
+    // Hinting can make two sizes look identical for just one word. Compare
+    // neighbouring sizes on the whole group, bounding mixed-style influence.
+    let mut candidates = Vec::new();
+    for f in std::iter::once(face).chain(examples.iter().map(|x| x.0)) {
+        for offset in [0, -1, 1] {
+            let size = f.size.saturating_add_signed(offset);
+            if (4..=512).contains(&size) {
+                let mut candidate = f;
+                candidate.size = size;
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
             }
+        }
+    }
+    let mut best = face;
+    let mut best_loss = f32::INFINITY;
+    for candidate in candidates {
+        let loss = own(candidate);
+        if !short && loss > primary + 0.08 {
+            continue;
+        }
+        let mut cost = loss * if short { 0.35 } else { 1.5 };
+        for (_, text, c, reference) in &examples {
+            cost += (candidate.error(text, &c.alpha, c.w, c.h) - reference).min(0.12);
+        }
+        if cost < best_loss {
+            best_loss = cost;
+            best = candidate;
         }
     }
     Some(best)
@@ -133,9 +158,15 @@ impl Line {
         let ink = &original[best - start];
         let face = match_font(src, words, best, ink)?;
         let reference = face.render(&words[best].text)?;
-        let first = face.render(&words[start].text)?;
-        let x = original[0].x as i32 - first.left;
-        let baseline = ink.y as i32 - reference.top + (ink.h as i32 - reference.h as i32) / 2;
+        let (dx, dy, edge_scale) = reference.calibrate(&ink.alpha, ink.w, ink.h);
+        let x = if best == start {
+            ink.x as i32 - reference.left + dx
+        } else {
+            let first = face.render(&words[start].text)?;
+            let ink = &original[0];
+            ink.x as i32 - first.left + first.calibrate(&ink.alpha, ink.w, ink.h).0
+        };
+        let baseline = ink.y as i32 - reference.top + dy;
         let color = ink.color;
         let last = original.last()?;
         let right = last.x + last.w;
@@ -186,7 +217,7 @@ impl Line {
             word_offsets.push(offset);
             offset += word.text.encode_utf16().count();
         }
-        Some(Self { old: words_text(&words[start..end]), word_offsets, original, suffix, face, matched: face, color, x, baseline, right, stop, ceiling, floor })
+        Some(Self { old: words_text(&words[start..end]), word_offsets, original, suffix, face, matched: face, color, x, baseline, edge_scale, right, stop, ceiling, floor })
     }
 }
 
@@ -203,7 +234,8 @@ impl Line {
             return Ok(Placement { x: 0, y: 0, glyphs: None, shift: 0 });
         }
         let fail = tr("The text does not fit. Shorten it or select more words.");
-        let g = self.face.render(text).ok_or(fail)?;
+        let mut g = self.face.render(text).ok_or(fail)?;
+        g.adjust_edges(self.edge_scale);
         let x = (self.x + g.left).max(0) as u32;
         let y = (self.baseline + g.top).max(0) as u32;
         let right = x + g.w;

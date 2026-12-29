@@ -79,7 +79,9 @@ Choose **Select text** (`9`). Double-click a word, or select a fragment and clic
 
 <p align="center"><img src="docs/images/replacement-en.png" width="840" alt="Monday replaced with Friday in the Opal editor, with font and colour shown on the left"></p>
 
-Opal matches the shape and colour of the letters and reconstructs the background from nearby pixels. Adjust the font family, size, weight and italics on the left. **Match original** restores the automatic settings. Screenshots do not identify the original font. Unusual fonts, mixed styles within a line and patterned backgrounds can be approximate.
+Opal compares letter shapes at their original scale, checks sizes against nearby words and accounts for edge smoothing. It samples the colour and reconstructs the background from nearby pixels. Adjust the font family, size, weight and italics on the left. **Match original** restores the automatic settings.
+
+Opal matches against Segoe UI, Arial, Calibri, Tahoma, Consolas, Times New Roman and Verdana. Screenshots do not identify the original font. Other fonts, mixed styles within a line and patterned backgrounds can be approximate.
 
 Longer replacements may shift nearby words. If space runs out, shorten the text, reduce the size or select more words. Click **Apply** (`Enter`) or **Cancel** (`Esc`). After applying, `Ctrl+Z` restores the original pixels. Save a separate copy with `Ctrl+S`.
 

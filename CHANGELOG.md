@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.18
+
+### Русский
+
+**Редактор точнее подбирает шрифт и размер при замене текста на снимке.**
+
+- Opal сравнивает форму букв в исходном масштабе и проверяет соседние размеры на нескольких словах. Это помогает, когда разница между вариантами составляет всего один пиксель.
+- Для мелкого текста без сглаживания предусмотрен отдельный режим. При замене редактор учитывает положение букв и сглаживание краёв.
+- Выберите **Выделить текст**, дважды щёлкните по слову или выделите фразу и нажмите `F2`. Поправить шрифт и размер можно слева. **Как в оригинале** вернёт автоматический подбор.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.18/Opal.exe).
+
+### English
+
+**The editor matches fonts and sizes more accurately when replacing text in a screenshot.**
+
+- Opal compares letter shapes at their original scale and checks nearby sizes across several words. This helps distinguish sizes just one pixel apart.
+- Small text without antialiasing gets a separate rendering mode. The replacement also follows the original letter alignment and edge softness.
+- Choose **Select text**, then double-click a word or select a phrase and press `F2`. Adjust the font and size on the left. **Match original** restores automatic matching.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.18/Opal.exe).
+
 ## 0.7.17
 
 ### Русский
