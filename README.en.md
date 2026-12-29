@@ -55,7 +55,9 @@ To check your devices without starting another bar, run this PowerShell command 
 
 Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to copy a picture. Press Esc to cancel area selection.
 
-- **Text from screen** uses Windows OCR. Select an area to copy its text. If recognition is unavailable, check the Windows language pack.
+- Turn on **Recognise text** in **Screenshot** before taking a **Region** or **Full screen** screenshot. Opal puts both the image and text on the clipboard. The receiving app chooses the paste format. If no text is found, the image is still copied. The switch is off by default and Opal remembers your choice.
+- **Text from screen** copies text from a selection and keeps line breaks. Opal enlarges small print, adjusts contrast and compares results across languages. Recognition runs locally. For mixed Russian and English text, check that Windows OCR is installed for both languages.
+  To read a file, run `.\Opal.exe --ocr "screenshot.png" en`. The command writes UTF-8 text to standard output and leaves the clipboard untouched. The optional last argument sets the preferred language (`ru`, `en`, `pl`). It defaults to the interface language.
 - **QR code** copies the contents of a selected code. Links stay closed. **Colour picker** copies the colour of a pixel.
 - **Screen recording** lets you select an area and choose no sound, computer audio, or computer audio with the microphone. A floating timer includes **Stop recording**. The MP4 is saved under **Videos → Opal**.
 

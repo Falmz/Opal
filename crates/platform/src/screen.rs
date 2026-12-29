@@ -5,10 +5,6 @@ use crate::image::{self, Pixels};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::*;
-use windows::Globalization::Language;
-use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine;
-use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
@@ -238,44 +234,9 @@ pub fn qr(p: &Pixels) -> Option<String> {
     None
 }
 
-/// Optical character recognition via the installed Windows language packs.
-/// Prefer the interface language, then the other supported language, then
-/// the system profile. Preserve line breaks when copying paragraphs.
-pub fn text(p: &Pixels, russian: bool) -> Result<String> {
-    if !valid(p) {
-        return Err(Error::from(E_INVALIDARG));
-    }
-    let languages = if russian { ["ru-RU", "en-US"] } else { ["en-US", "ru-RU"] };
-    let engine = languages
-        .iter()
-        .find_map(|s| {
-            let language = Language::CreateLanguage(&HSTRING::from(*s)).ok()?;
-            OcrEngine::TryCreateFromLanguage(&language).ok()
-        })
-        .map_or_else(OcrEngine::TryCreateFromUserProfileLanguages, Ok)?;
-    let limit = OcrEngine::MaxImageDimension()?;
-    let large = p.w.max(p.h);
-    let small;
-    let p = if large > limit {
-        let scale = |size: u32| (u64::from(size) * u64::from(limit) / u64::from(large)) as u32;
-        small = p.shrink(scale(p.w), scale(p.h));
-        &small
-    } else {
-        p
-    };
-    let writer = DataWriter::new()?;
-    writer.WriteBytes(&luminance(p))?;
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Gray8, p.w as i32, p.h as i32)?;
-    let result = engine.RecognizeAsync(&bitmap)?.join()?;
-    let mut lines = Vec::new();
-    for line in result.Lines()? {
-        let value = line.Text()?.to_string_lossy();
-        if !value.trim().is_empty() {
-            lines.push(value);
-        }
-    }
-    Ok(lines.join("\r\n"))
-}
+mod ocr;
+mod prepare;
+pub use ocr::text;
 
 #[cfg(test)]
 mod tests {
@@ -323,12 +284,14 @@ mod tests {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         }
+        use smooth_core::config::Lang;
+        use windows::{Globalization::Language, Media::Ocr::OcrEngine};
         for (tag, label, ru) in [("ru-RU", "Привет мир", true), ("en-US", "Hello world", false)] {
             let Ok(lang) = Language::CreateLanguage(&HSTRING::from(tag)) else { continue };
             if !OcrEngine::IsLanguageSupported(&lang).unwrap_or(false) {
                 continue;
             }
-            let found = text(&sample(label), ru).unwrap();
+            let found = text(&sample(label), if ru { Lang::Ru } else { Lang::En }).unwrap();
             eprintln!("{tag} OCR: {found}");
             assert_eq!(found.to_lowercase(), label.to_lowercase());
         }

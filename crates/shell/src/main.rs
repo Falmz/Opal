@@ -40,6 +40,7 @@ const HELP: &str = "Opal [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --edit [image]   open the Opal image editor
+  --ocr <image> [ru|en|pl]   read the image locally and write text to stdout
   --render batteryhub-live out.png   read device batteries once and save a preview
   --quit        end the running copy
   --restore     bring the Windows taskbar back
@@ -53,6 +54,7 @@ const HELP_RU: &str = "Opal [параметр]
   без параметров   запустить Opal или открыть его настройки
   --try            пробный запуск рядом с панелью задач Windows без перехвата клавиш
   --edit [фото]    открыть редактор изображений Opal
+  --ocr <фото> [ru|en|pl]   распознать текст в файле и вывести его в консоль
   --render batteryhub-live out.png   проверить заряд и сохранить снимок виджета
   --quit           закрыть работающую копию
   --restore        вернуть панель задач Windows
@@ -77,7 +79,7 @@ fn main() {
         }
         return;
     }
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
+    if matches!(first, "--ocr" | "--render" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -89,6 +91,24 @@ fn main() {
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let system = util::system_look().language;
+    if first == "--ocr" {
+        use std::io::Write;
+        let Some(lang) = capture::ocr_language(&args[1..], system) else {
+            eprintln!("Opal --ocr <image> [ru|en|pl]");
+            std::process::exit(2);
+        };
+        i18n::set_language(lang);
+        let text = capture::ocr_file(arg(1)).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            std::process::exit(1);
+        });
+        let mut out = std::io::stdout().lock();
+        if let Err(err) = out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let lang = match first {
         "" | "--try" | "--watch" | "--guard" | "--quit" | "--restore" | "--version" | "--handover" | taskbar::PLACE => system,
         _ => smooth_core::config::Config::for_shell(&util::data_dir()).general.language.resolve(system),

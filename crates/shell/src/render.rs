@@ -265,6 +265,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
         "capture" => What::Quick(Quick::Capture),
+        "capture-ocr" => {
+            st.cfg.alerts.shot_text = true;
+            What::Quick(Quick::Capture)
+        }
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", sample("Explorer", "Проводник")),

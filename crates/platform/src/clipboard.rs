@@ -199,19 +199,62 @@ fn put(format: u32, data: &[u8]) -> bool {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
         if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return false;
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        if SetClipboardData(format, Some(HANDLE(g.0))).is_err() {
+            let _ = GlobalFree(Some(g));
+            return false;
+        }
+        true
     }
 }
+fn unicode(t: &str) -> Vec<u8> {
+    t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+pub fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotWrite {
+    Both,
+    Image,
+    Changed,
+    Failed,
+}
+
+/// The user may have copied something else while OCR was running. Check
+/// again while holding the clipboard, then publish both formats in one go.
+pub fn write_screenshot(owner: isize, p: &Pixels, text: Option<&str>, expected: u32) -> ShotWrite {
+    let image = as_dib(p);
+    let Some(_open) = Open::new(owner) else { return ShotWrite::Failed };
+    publish_shot(expected, sequence(), &image, text, || unsafe { EmptyClipboard() }.is_ok(), put)
+}
+
+fn publish_shot(expected: u32, current: u32, image: &[u8], text: Option<&str>, clear: impl FnOnce() -> bool, mut save: impl FnMut(u32, &[u8]) -> bool) -> ShotWrite {
+    if current != expected {
+        return ShotWrite::Changed;
+    }
+    if !clear() || !save(CF_DIB.0 as u32, image) {
+        return ShotWrite::Failed;
+    }
+    if text.is_some_and(|t| !t.trim().is_empty() && save(CF_UNICODETEXT.0 as u32, &unicode(t))) {
+        ShotWrite::Both
+    } else {
+        ShotWrite::Image
+    }
+}
+
 pub fn write(owner: isize, c: &Clip) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
         match c {
-            Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+            Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &unicode(t)),
             Clip::Files(f) => {
                 // DROPFILES: offset 20, unicode names, a double zero at the end.
                 let mut b = vec![0u8; 20];
@@ -233,6 +276,39 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_screenshot_is_one_clipboard_item_with_two_formats() {
+        let p = Pixels { w: 1, h: 1, bgra: vec![10, 120, 35, 255] };
+        let mut formats = Vec::new();
+        let result = publish_shot(
+            7,
+            7,
+            &as_dib(&p),
+            Some("Привет Opal"),
+            || true,
+            |kind, data| {
+                formats.push((kind, data.to_vec()));
+                true
+            },
+        );
+        assert_eq!(result, ShotWrite::Both);
+        assert_eq!(formats.len(), 2);
+        assert_eq!(formats[0].0, CF_DIB.0 as u32);
+        assert_eq!(dib(&formats[0].1), Some(p));
+        assert_eq!(formats[1].0, CF_UNICODETEXT.0 as u32);
+        let text: Vec<_> = formats[1].1.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        assert_eq!(String::from_utf16(&text).unwrap(), "Привет Opal\0");
+    }
+
+    #[test]
+    fn slow_recognition_never_erases_a_newer_copy_and_missing_text_keeps_the_image() {
+        assert_eq!(publish_shot(5, 6, &[], Some("text"), || panic!("cleared"), |_, _| panic!("saved")), ShotWrite::Changed);
+        for text in [None, Some(" "), Some("read but not copied")] {
+            let result = publish_shot(5, 5, &[1], text, || true, |kind, _| kind == CF_DIB.0 as u32);
+            assert_eq!(result, ShotWrite::Image);
+        }
+    }
+
     #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.

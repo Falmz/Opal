@@ -1,14 +1,15 @@
 //! Commands shared by Quick settings and Start search. Screen content stays local.
 use crate::jobs::{Link, Msg};
 use crate::state::Capture;
-use smooth_core::i18n::{russian, tr};
-use smooth_platform::{clipboard::Clip, screen, util};
+use smooth_core::config::{Config, Lang};
+use smooth_core::i18n::{language, tr};
+use smooth_platform::{clipboard::Clip, image, screen, util};
 use std::time::Duration;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 
 /// Closing a panel starts an animation. Let the compositor finish it before
 /// showing the selector or sampling pixels, without blocking the UI thread.
-pub fn run(tool: Capture, link: &Link, history: bool, retreat: Duration) {
+pub fn run(tool: Capture, link: &Link, history: bool, shot_text: bool, retreat: Duration) {
     let link = link.clone();
     util::thread("screen tools", move || {
         std::thread::sleep(retreat + Duration::from_millis(40));
@@ -20,7 +21,7 @@ pub fn run(tool: Capture, link: &Link, history: bool, retreat: Duration) {
             Capture::Record => crate::record::start(),
             _ => match capture(tool) {
                 Ok(None) => {}
-                Ok(Some(clip)) => link.copy_capture(tool.label(), clip, history),
+                Ok(Some(clip)) => link.copy_capture(tool.label(), clip, history, shot_text),
                 Err(message) => link.send(Msg::CaptureStatus(tool.label(), message)),
             },
         }
@@ -33,13 +34,57 @@ fn capture(tool: Capture) -> Result<Option<Clip>, &'static str> {
     let Some(pixels) = pixels else { return Ok(None) };
     match tool {
         Capture::Region | Capture::Full => Ok(Some(Clip::Image(pixels))),
-        Capture::Text => {
-            let text = screen::text(&pixels, russian()).map_err(|_| tr("Text recognition is unavailable. Check your Windows language packs."))?;
-            extracted(text, tr("No text found"))
-        }
+        Capture::Text => extracted(recognize(&pixels)?, tr("No text found")),
         Capture::Qr => extracted(screen::qr(&pixels).unwrap_or_default(), tr("No QR code found")),
         Capture::Picker | Capture::Record => unreachable!(),
     }
+}
+
+pub(crate) fn recognize(pixels: &image::Pixels) -> Result<String, &'static str> {
+    screen::text(pixels, language()).map_err(|_| tr("Text recognition is unavailable. Check your Windows language packs."))
+}
+
+/// An explicit OCR language bypasses the profile. Otherwise read the UI language
+/// without the normal loader's repair/backup side effects.
+pub fn ocr_language(args: &[String], system: Lang) -> Option<Lang> {
+    if args.first()?.is_empty() || args.len() > 2 {
+        return None;
+    }
+    match args.get(1).map(String::as_str) {
+        Some("ru") => Some(Lang::Ru),
+        Some("en") => Some(Lang::En),
+        Some("pl") => Some(Lang::Pl),
+        Some(_) => None,
+        None => {
+            let dir = util::data_dir();
+            let path = dir.join(Config::FILE);
+            let data = std::fs::read_to_string(if path.exists() { path } else { dir.join("config.toml") });
+            Some(data.map_or(system, |s| Config::parse(s.trim_start_matches('\u{feff}')).general.language.resolve(system)))
+        }
+    }
+}
+
+/// Use the same recognizer as a screen selection without interacting with the desktop or clipboard.
+pub fn ocr_file(path: &str) -> Result<String, &'static str> {
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| tr("Text recognition is unavailable. Check your Windows language packs."))?;
+    let _apartment = Apartment;
+    let mut pixels = image::load_for_editing(path).map_err(|_| tr("Could not open the image"))?;
+    // WIC returns premultiplied BGRA. Composite transparent areas on white.
+    for [b, g, r, a] in pixels.bgra.as_chunks_mut::<4>().0 {
+        let white = 255 - *a;
+        *b = b.saturating_add(white);
+        *g = g.saturating_add(white);
+        *r = r.saturating_add(white);
+        *a = 255;
+    }
+    recognize(&pixels)
 }
 
 fn extracted(text: String, empty: &'static str) -> Result<Option<Clip>, &'static str> {
@@ -56,6 +101,17 @@ fn extracted(text: String, empty: &'static str) -> Result<Option<Clip>, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_accepts_a_single_image_with_an_optional_language() {
+        for (tag, lang) in [("ru", Lang::Ru), ("en", Lang::En), ("pl", Lang::Pl)] {
+            assert_eq!(ocr_language(&["Фото 1.png".into(), tag.into()], Lang::Auto), Some(lang));
+        }
+        assert_eq!(ocr_language(&[], Lang::Ru), None);
+        assert_eq!(ocr_language(&[String::new()], Lang::En), None);
+        assert_eq!(ocr_language(&["a.png".into(), "xx".into()], Lang::En), None);
+        assert_eq!(ocr_language(&["a.png".into(), "ru".into(), "en".into()], Lang::En), None);
+    }
 
     #[test]
     fn copy_only_complete_text_without_interpreting_it() {

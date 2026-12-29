@@ -13,6 +13,7 @@ const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 const TOOL_ROW: f32 = 92.0;
 const TOOL_GAP: f32 = 8.0;
+const SHOT_TEXT_ROW: f32 = 58.0;
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -60,7 +61,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
-        Quick::Capture => PAD * 2.0 + 48.0 + TOOL_ROW * 3.0 + TOOL_GAP * 2.0,
+        Quick::Capture => PAD * 2.0 + 48.0 + (TOOL_ROW + TOOL_GAP) * 3.0 + SHOT_TEXT_ROW,
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray | Quick::SharedTray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
@@ -276,6 +277,8 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
 
 fn capture(ui: &mut Ui, mut a: Rect) {
     head(ui, &mut a, tr("Screen tools"), None);
+    let option = a.cut_bottom(SHOT_TEXT_ROW);
+    a.cut_bottom(TOOL_GAP);
     let height = ((a.h - TOOL_GAP * 2.0) / 3.0).max(0.0);
     for tools in Capture::ALL.as_chunks::<2>().0 {
         for (&tool, r) in tools.iter().zip(a.cut_top(height).columns(2, TOOL_GAP)) {
@@ -290,13 +293,30 @@ fn capture(ui: &mut Ui, mut a: Rect) {
             };
             let accent = rgb(if c.dark { dark } else { light });
             ui.p.fill(r, 16.0, c.card);
-            let icon = rect(r.cx() - 19.0, r.cy() - 30.0, 38.0, 38.0);
-            ui.p.fill(icon, 12.0, accent.alpha(0.13));
-            capture_icon(ui, tool, icon, accent);
-            ui.center(tool.label(), rect(r.x + 4.0, r.cy() + 13.0, r.w - 8.0, 19.0), 13.0, 600, c.text);
+            if r.h >= 66.0 {
+                let icon = rect(r.cx() - 19.0, r.cy() - 30.0, 38.0, 38.0);
+                ui.p.fill(icon, 12.0, accent.alpha(0.13));
+                capture_icon(ui, tool, icon, accent);
+                ui.center(tool.label(), rect(r.x + 4.0, r.cy() + 13.0, r.w - 8.0, 19.0), 13.0, 600, c.text);
+            } else {
+                ui.center(tool.label(), r.inset(4.0, 0.0), 13.0, 600, c.text);
+            }
             ui.spot(r, tool.label(), 16.0, Act::Capture(tool));
         }
         a.cut_top(TOOL_GAP);
+    }
+    let title = tr("Recognise text");
+    let sub = tr("For region and full-screen screenshots");
+    let hint = tr("Copy the screenshot and recognised text to the clipboard");
+    ui.card(option);
+    let mut text = option.inset(14.0, 0.0);
+    text.cut_right(54.0);
+    ui.text(title, rect(text.x, text.cy() - 19.0, text.w, 20.0), 13.5, 600, ui.c.text);
+    ui.text(sub, rect(text.x, text.cy() + 1.0, text.w, 18.0), 12.0, 400, ui.c.dim);
+    ui.toggle(option, 14.0, 16.0, ui.st.cfg.alerts.shot_text, title, Act::Set(Rc::new(|c| c.alerts.shot_text ^= true)));
+    if let Some(spot) = ui.out.spots.last_mut() {
+        spot.detail = format!("{sub}. {hint}");
+        spot.tip = Some(hint.into());
     }
 }
 

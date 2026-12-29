@@ -316,6 +316,8 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Copy recognised text alongside a region or full-screen screenshot.
+    pub shot_text: bool,
     pub muted: Vec<String>,
 }
 
@@ -453,7 +455,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, shot_text: false, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -613,6 +615,17 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string(&c).unwrap()), c);
         assert!(Config::default().bar.order.contains(&BatteryHub));
         assert!(Island::ALL.contains(&BatteryHub) && !BatteryHub.fixed());
+    }
+
+    #[test]
+    fn screenshot_text_is_opt_in_and_independent_of_pill_previews() {
+        assert!(!Config::default().alerts.shot_text);
+        let mut c = Config::parse("[alerts]\nshots = false");
+        assert!(!c.alerts.shot_text);
+        c.alerts.shot_text = true;
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(saved.alerts.shot_text);
+        assert!(!saved.alerts.shots);
     }
 
     #[test]

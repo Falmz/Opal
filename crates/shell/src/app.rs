@@ -966,8 +966,8 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::CaptureStatus(title, body) => self.say(title, body),
-            Msg::CaptureForEdit(title, pixels) => {
-                self.say(title, tr("Copied. Edit image"));
+            Msg::CaptureForEdit(title, body, pixels) => {
+                self.say(title, body);
                 if let Some(t) = &mut self.st.toast {
                     t.to = To::EditCapture(std::sync::Arc::new(pixels));
                 }

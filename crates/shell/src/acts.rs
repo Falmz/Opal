@@ -438,7 +438,7 @@ impl App {
                 self.close(true);
                 if !self.run.hands_off {
                     let retreat = self.motion.retreat().map_or(Duration::ZERO, |s| Duration::from_secs_f32(s.settle(0.001)));
-                    crate::capture::run(tool, &self.link, self.st.cfg.feeds.clipboard, retreat.max(self.motion.popover()));
+                    crate::capture::run(tool, &self.link, self.st.cfg.feeds.clipboard, self.st.cfg.alerts.shot_text, retreat.max(self.motion.popover()));
                 }
             }
             Act::Quit if crate::photo::busy() => self.say(tr("Quit"), tr("Close the image editor first")),

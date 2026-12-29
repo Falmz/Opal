@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.14
+
+### Русский
+
+**«Текст с экрана» лучше читает мелкий шрифт, тёмные окна и строки на двух языках.**
+
+- В **Быстрых настройках → Снимок** включите **Распознавать текст**, затем выберите **Область** или **Весь экран**. Opal скопирует снимок и текст вместе. Например, в Блокнот вставится текст, а в графический редактор — снимок. Выбор сохраняется. Если текст не найден, снимок всё равно скопируется.
+- Нужен только текст? Откройте **Быстрые настройки → Снимок → Текст с экрана** и выделите нужную область. Можно выделить даже одну узкую строку вплотную к буквам.
+- Opal увеличивает мелкие буквы, усиливает слабый контраст и сравнивает результаты распознавания по положению слов. Для русского и английского текста установите в Windows распознавание обоих языков.
+- Большие области обрабатываются по частям. При копировании Opal сохраняет переносы строк.
+- Распознавание работает локально. Теперь можно прочитать и сохранённое изображение командой `Opal.exe --ocr "снимок.png" ru` без изменения буфера обмена.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.14/Opal.exe).
+
+### English
+
+**Text from screen now reads small print, dark windows and mixed-language lines more reliably.**
+
+- Turn on **Recognise text** under **Quick settings → Screenshot**, then choose **Region** or **Full screen**. Opal copies both the image and text. Paste into a text editor for plain text or an image editor for the picture. Opal remembers the switch, and still copies the image if no text is found.
+- For text only, open **Quick settings → Screenshot → Text from screen** and select an area. You can crop closely around a single line of text.
+- Opal enlarges small characters, improves contrast and compares results by word position. For Russian and English text, install Windows OCR for both languages.
+- Opal processes large selections in sections and keeps line breaks when copying.
+- Recognition runs locally. You can also read an image file with `Opal.exe --ocr "screenshot.png" en` without changing the clipboard.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.14/Opal.exe).
+
 ## 0.7.13
 
 ### Русский

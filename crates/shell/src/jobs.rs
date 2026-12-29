@@ -39,7 +39,7 @@ pub enum Msg {
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     CaptureStatus(&'static str, &'static str),
-    CaptureForEdit(&'static str, Pixels),
+    CaptureForEdit(&'static str, &'static str, Pixels),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -109,12 +109,37 @@ impl Link {
     }
     /// The clipboard listener ignores our own writes. Send only captures
     /// the user opted to remember through the normal screenshot preview.
-    pub fn copy_capture(&self, title: &'static str, clip: os::clipboard::Clip, history: bool) {
-        if !os::clipboard::write(self.host, &clip) {
-            self.send(Msg::CaptureStatus(title, tr("Could not copy to the clipboard")));
-            return;
-        }
-        let copied = Msg::CaptureStatus(title, tr("Copied to clipboard"));
+    pub fn copy_capture(&self, title: &'static str, clip: os::clipboard::Clip, history: bool, shot_text: bool) {
+        use os::clipboard::{self, Clip, ShotWrite};
+        let status = match &clip {
+            Clip::Image(p) if shot_text => {
+                let before = clipboard::sequence();
+                self.send(Msg::CaptureStatus(title, tr("Recognising text…")));
+                let text = crate::capture::recognize(p);
+                let outcome = clipboard::write_screenshot(self.host, p, text.as_deref().ok(), before);
+                Some(match outcome {
+                    ShotWrite::Both => tr("Image and text copied"),
+                    ShotWrite::Image if text.is_err() => tr("Image copied. OCR unavailable"),
+                    ShotWrite::Image if text.as_ref().is_ok_and(|s| s.trim().is_empty()) => tr("Image copied. No text found"),
+                    ShotWrite::Image => tr("Only the image was copied"),
+                    ShotWrite::Failed | ShotWrite::Changed => {
+                        // Keep the original accessible for editing without adding
+                        // a screenshot to history that was never copied.
+                        let body = if outcome == ShotWrite::Changed { tr("Clipboard changed. Edit image") } else { tr("Copy failed. Edit image") };
+                        if let Clip::Image(pixels) = clip {
+                            self.send(Msg::CaptureForEdit(title, body, pixels));
+                        }
+                        return;
+                    }
+                })
+            }
+            _ if clipboard::write(self.host, &clip) => None,
+            _ => {
+                self.send(Msg::CaptureStatus(title, tr("Could not copy to the clipboard")));
+                return;
+            }
+        };
+        let copied = Msg::CaptureStatus(title, status.unwrap_or_else(|| tr("Copied to clipboard")));
         if let os::clipboard::Clip::Image(p) = clip {
             if let Some(item) = history.then(|| keep_picture(&p, None, true)).flatten() {
                 // Send the preview last so it takes precedence in the pill.
@@ -122,7 +147,7 @@ impl Link {
                 self.send(Msg::Copied(item));
             } else {
                 // Only keep this frame in memory for the life of the toast.
-                self.send(Msg::CaptureForEdit(title, p));
+                self.send(Msg::CaptureForEdit(title, status.unwrap_or_else(|| tr("Copied. Edit image")), p));
             }
         } else {
             self.send(copied);
