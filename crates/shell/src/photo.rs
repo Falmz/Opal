@@ -4,7 +4,10 @@ mod files;
 mod gesture;
 mod model;
 mod reading;
+mod replacement;
+mod restore;
 mod selection;
+mod typeface;
 mod view;
 mod window;
 
@@ -86,6 +89,10 @@ enum Action {
     Copy,
     SelectAll,
     CopyText,
+    Style(replacement::Style),
+    EditText,
+    ApplyText,
+    CancelText,
     Undo,
     Redo,
     Rotate,
@@ -105,6 +112,7 @@ struct Drag {
 struct Editor {
     doc: Document,
     reading: reading::Reading,
+    edit: Option<replacement::Edit>,
     path: Option<String>,
     bitmap: Option<Rc<Bitmap>>,
     transparent: bool,
@@ -126,6 +134,7 @@ impl Editor {
             transparent: p.bgra.as_chunks::<4>().0.iter().any(|v| v[3] != 255),
             doc: Document::new(p),
             reading: reading::Reading::default(),
+            edit: None,
             path,
             bitmap: None,
             pal,
@@ -151,9 +160,14 @@ impl Editor {
         self.path.as_deref().and_then(|s| Path::new(s).file_name()?.to_str()).unwrap_or_else(|| tr("Screenshot"))
     }
     fn enabled(&self, a: Action) -> bool {
+        if self.edit.is_some() && !matches!(a, Action::Style(_) | Action::Save | Action::Close | Action::ApplyText | Action::CancelText | Action::ZoomIn | Action::ZoomOut | Action::Fit) {
+            return false;
+        }
         match a {
+            Action::ApplyText => self.edit.as_ref().is_some_and(|e| e.error.is_none() && e.patch.is_some()),
+            Action::CancelText => self.edit.is_some(),
             Action::SelectAll => self.tool == Tool::SelectText && (self.reading.busy() || !self.reading.words.is_empty()),
-            Action::CopyText => self.tool == Tool::SelectText && self.reading.selection.active(),
+            Action::EditText | Action::CopyText => self.tool == Tool::SelectText && self.reading.selection.active(),
             Action::Undo => self.doc.can_undo(),
             Action::Redo => self.doc.can_redo(),
             Action::ZoomIn => self.zoom < 16.,
@@ -250,8 +264,14 @@ impl Editor {
         }
     }
 }
+pub enum Preview<'a> {
+    Markup,
+    Select,
+    Replace { at: XY, text: &'a str, export: bool },
+}
+
 /// Render the actual editor to a PNG for release documentation.
-pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32, select_text: bool) -> Result<()> {
+pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32, mode: Preview<'_>) -> Result<()> {
     if !(0.5..=3.).contains(&scale) {
         return Err(E_INVALIDARG.into());
     }
@@ -259,9 +279,28 @@ pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32,
     let (w, h) = ((1080. * scale) as u32, (720. * scale) as u32);
     let p = e.doc.pixels();
     let (x, y) = (p.w as i32, p.h as i32);
-    if select_text {
+    if !matches!(mode, Preview::Markup) {
         e.tool = Tool::SelectText;
         e.reading.preview(p.clone());
+        if let Preview::Replace { at, text, export } = mode {
+            e.reading.selection.start(&e.reading.words, at);
+            if !e.start_edit() {
+                return Err(E_INVALIDARG.into());
+            }
+            let edit = e.edit.as_mut().unwrap();
+            edit.update(e.doc.pixels(), text.to_owned());
+            if let Some(problem) = edit.error {
+                eprintln!("{problem}");
+                return Err(E_INVALIDARG.into());
+            }
+            if export {
+                println!("{}", edit.style());
+                if !e.commit_edit() {
+                    return Err(E_INVALIDARG.into());
+                }
+                return files::write_copy(Path::new(out), e.doc.pixels(), false);
+            }
+        }
     } else {
         e.tool = Tool::Arrow;
         e.apply(&[(x * 6 / 10, y / 4), (x * 4 / 10, y * 33 / 100)], "");

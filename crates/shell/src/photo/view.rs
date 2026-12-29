@@ -1,4 +1,4 @@
-use super::{Action, Editor, Tool, COLOURS, SIZES, TOOLS};
+use super::{replacement::Style, Action, Editor, Tool, COLOURS, SIZES, TOOLS};
 use crate::ui::g;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::{
@@ -62,7 +62,8 @@ impl Layout {
         let card = rect(x, 106., span, (status_bottom - 36. - 106.).max(12.));
         let canvas = card.inset(5., 5.);
         if tool == Tool::SelectText {
-            let step = 148.0_f32.min((span - 8.) * 0.5);
+            let step = 137.0_f32.min((span - 16.) / 3.);
+            buttons.push((Action::EditText, rect(right - step * 3. - 16., row_y, step, 44.)));
             buttons.push((Action::SelectAll, rect(right - step * 2. - 8., row_y, step, 44.)));
             buttons.push((Action::CopyText, rect(right - step, row_y, step, 44.)));
             return Self { canvas, buttons, rail, divider, zoom, card, ink: None, width: None };
@@ -85,6 +86,41 @@ impl Layout {
         let width = (tool != Tool::Crop).then(|| choices(rect(x + start, row_y, span - start, 44.), SIZES.len(), 42., 66., Action::Width));
         Self { canvas, buttons, rail, divider, zoom, card, ink, width }
     }
+    pub(super) fn editing(mut self, active: bool) -> Self {
+        if active {
+            self.buttons.retain(|(a, _)| !matches!(*a, Action::Tool(_) | Action::Copy | Action::Open | Action::EditText));
+            let w = self.rail - 24.;
+            for (y, left, right) in [(90., Style::Prev, Style::Next), (158., Style::Smaller, Style::Larger)] {
+                self.buttons.push((Action::Style(left), rect(12., y, 28., 36.)));
+                self.buttons.push((Action::Style(right), rect(self.rail - 40., y, 28., 36.)));
+            }
+            let half = (w - 6.) * 0.5;
+            self.buttons.push((Action::Style(Style::Bold), rect(12., 204., half, 36.)));
+            self.buttons.push((Action::Style(Style::Italic), rect(18. + half, 204., half, 36.)));
+            self.buttons.push((Action::Style(Style::Reset), rect(12., 301., w, 36.)));
+            for (action, r) in &mut self.buttons {
+                let step = 114.0_f32.min((self.card.w - 170.) / 2.);
+                match action {
+                    Action::CopyText => {
+                        *action = Action::ApplyText;
+                        r.w = step;
+                        r.x = self.card.right() - step;
+                    }
+                    Action::SelectAll => {
+                        *action = Action::CancelText;
+                        r.w = step;
+                        r.x = self.card.right() - step * 2. - 8.;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self
+    }
+    pub(super) fn edit_field(&self) -> Rect {
+        let cancel = self.buttons.iter().find(|b| b.0 == Action::CancelText).unwrap().1;
+        rect(self.card.x, cancel.y, cancel.x - self.card.x - 8., cancel.h)
+    }
     pub fn at(&self, x: f32, y: f32) -> Option<Action> {
         self.buttons.iter().find(|(_, r)| r.contains(x, y)).map(|b| b.0)
     }
@@ -103,6 +139,18 @@ impl Action {
             Self::Open => tr("Open"),
             Self::Copy => tr("Copy"),
             Self::CopyText => tr("Copy text"),
+            Self::Style(style) => match style {
+                Style::Prev => "‹",
+                Style::Next => "›",
+                Style::Smaller => "−",
+                Style::Larger => "+",
+                Style::Bold => tr("Bold"),
+                Style::Italic => tr("Italic"),
+                Style::Reset => tr("Match original"),
+            },
+            Self::EditText => tr("Edit text"),
+            Self::ApplyText => tr("Apply"),
+            Self::CancelText => tr("Cancel"),
             Self::SelectAll => tr("Select all"),
             Self::Save => tr("Save a copy"),
             Self::Undo => tr("Undo"),
@@ -132,6 +180,10 @@ impl Action {
             Self::Open => "Ctrl + O",
             Self::Copy | Self::CopyText => "Ctrl + C",
             Self::SelectAll => "Ctrl + A",
+            Self::Style(_) => return self.label().to_owned(),
+            Self::EditText => "F2",
+            Self::ApplyText => "Enter",
+            Self::CancelText => "Esc",
             Self::Save => "Ctrl + S",
             Self::Undo => "Ctrl + Z",
             Self::Redo => "Ctrl + Y",
@@ -223,7 +275,9 @@ impl Editor {
             }
         }
         p.image(thumb, r, 0., 1.);
-        if self.tool == Tool::SelectText {
+        if self.edit.is_some() {
+            self.draw_edit(p, r);
+        } else if self.tool == Tool::SelectText {
             self.draw_reading(p, r, canvas);
         } else {
             self.draw_drag(p, r);
@@ -234,7 +288,7 @@ impl Editor {
     pub(super) fn paint(&mut self, p: &mut Painter, scale: f32) {
         let a = p.area();
         let (w, h) = (a.w, a.h);
-        let l = Layout::new(w, h, self.tool);
+        let l = Layout::new(w, h, self.tool).editing(self.edit.is_some());
         let c = self.pal;
         let top = c.solid.mix(c.tint.0, 0.45).alpha(1.);
         let bottom = c.solid.mix(c.tint.1, 0.45).alpha(1.);
@@ -276,9 +330,33 @@ impl Editor {
         }
 
         let selecting = self.tool == Tool::SelectText;
-        if selecting && l.card.w >= 495. && self.reading.selection.active() {
+        if let Some(edit) = &self.edit {
+            let (face, [b, g, r]) = edit.current();
+            let rail = l.rail - 24.;
+            for (y, label, value) in [(90., tr("Font"), face.family.to_string()), (158., tr("Size"), format!("{} px", face.size))] {
+                let row = rect(12., y, rail, 36.);
+                p.fill(row, 11., c.card);
+                text(p, label, rect(17., y - 24., rail - 10., 22.), 12., c.dim, Align::Left, 600);
+                let size = if p.measure(&value, 12.5, 600) > rail - 56. { 11. } else { 12.5 };
+                text(p, &value, row.inset(25., 0.), size, c.text, Align::Center, 600);
+            }
+            let row = rect(12., 250., rail, 40.);
+            p.fill(row, 11., c.card);
+            let swatch = rect(24., 260., 20., 20.);
+            p.fill(swatch, 6., rgb(u32::from_be_bytes([0, r, g, b])));
+            p.stroke(swatch, 6., 1., c.line);
+            text(p, &format!("#{r:02X}{g:02X}{b:02X}"), rect(54., row.y, rail - 46., row.h), 13., c.text, Align::Left, 500);
+            let field = l.edit_field();
+            p.fill(field, ROW_RADIUS, c.well);
+            p.stroke(field.inset(0.65, 0.65), ROW_RADIUS, 1.3, c.accent);
+            // The actual input is a native child. Render the same value in
+            // offscreen previews where no child window is created.
+            if !edit.native {
+                text(p, &edit.value.replace("\r\n", "  ·  "), field.inset(14., 0.), 14., c.text, Align::Left, 400);
+            }
+        } else if selecting && l.card.w >= 558. && self.reading.selection.active() {
             let sample = self.reading.selected().chars().take(140).collect::<String>().replace("\r\n", "  ·  ");
-            let line = rect(x, h - 62., l.card.w - 314., 44.);
+            let line = rect(x, h - 62., l.card.w - 435., 44.);
             p.fill(line, ROW_RADIUS, c.card);
             text(p, &sample, line.inset(14., 0.), 13.5, c.text, Align::Left, 400);
         }
@@ -323,8 +401,27 @@ impl Editor {
                     let size = if p.measure(label, 13., weight) > q.w { 12. } else { 13. };
                     text(p, label, q, size, fg, Align::Left, weight);
                 }
-                Action::SelectAll | Action::CopyText => {
-                    let primary = button == Action::CopyText && self.enabled(button);
+                Action::Style(style) => {
+                    let face = self.edit.as_ref().unwrap().current().0;
+                    let active = matches!(style, Style::Bold) && face.weight >= 600 || matches!(style, Style::Italic) && face.italic;
+                    let symbol = matches!(style, Style::Prev | Style::Next | Style::Smaller | Style::Larger);
+                    if !symbol {
+                        p.fill(
+                            r,
+                            11.,
+                            if active {
+                                c.accent
+                            } else if hot {
+                                c.raised
+                            } else {
+                                c.card
+                            },
+                        );
+                    }
+                    text(p, button.label(), r, if symbol { 19. } else { 12.5 }, if active { c.on_accent } else { fg }, Align::Center, 600);
+                }
+                Action::SelectAll | Action::CopyText | Action::EditText | Action::ApplyText | Action::CancelText => {
+                    let primary = matches!(button, Action::CopyText | Action::ApplyText) && self.enabled(button);
                     let bg = if primary { c.accent } else { c.card };
                     p.fill(r, ROW_RADIUS, if hot { bg.mix(c.text, 0.13) } else { bg });
                     let col = if primary { c.on_accent } else { fg };
@@ -362,7 +459,19 @@ impl Editor {
                 }
             }
         }
-        let hint = if let Some(note) = self.notice {
+        let hint = if let Some(edit) = &self.edit {
+            if let Some(note) = edit.error {
+                note.to_owned()
+            } else {
+                let note = tr("Edit text").to_owned();
+                let guide = tr("Enter to apply, Esc to cancel.");
+                if l.card.w > 545. {
+                    format!("{note}     ·     {guide}")
+                } else {
+                    note
+                }
+            }
+        } else if let Some(note) = self.notice {
             note.into()
         } else if selecting && self.reading.busy() {
             tr("Recognising text…").into()
@@ -376,8 +485,8 @@ impl Editor {
             }
         } else {
             match self.tool {
-                Tool::SelectText if self.reading.selection.active() => tr("Ctrl + C to copy the selection. Esc to clear.").into(),
-                Tool::SelectText => tr("Click a word or drag to select text. Ctrl + A selects all.").into(),
+                Tool::SelectText if self.reading.selection.active() => tr("F2 to edit. Ctrl + C to copy. Esc to clear.").into(),
+                Tool::SelectText => tr("Double-click a word to edit it. Drag to select text.").into(),
                 Tool::Text => tr("Click the image to type. Enter applies the text.").into(),
                 Tool::Crop => tr("Drag to crop. Esc cancels the selection.").into(),
                 Tool::Mosaic => tr("Drag over the area to pixelate.").into(),

@@ -147,6 +147,13 @@ impl Document {
         self.current = self.next;
         self.next += 1;
     }
+    pub(super) fn replace_patch(&mut self, x: u32, y: u32, patch: Pixels) {
+        let (w, h) = (patch.w, patch.h);
+        if w > 0 && h > 0 && x.checked_add(w).is_some_and(|r| r <= self.pixels.w) && y.checked_add(h).is_some_and(|b| b <= self.pixels.h) && u64::from(w) * u64::from(h) * 4 == patch.bgra.len() as u64
+        {
+            self.commit(Change::Paint(Area { x, y, w, h }, patch));
+        }
+    }
     pub(super) fn rotate(&mut self) {
         if self.valid() {
             self.commit(Change::Rotate);

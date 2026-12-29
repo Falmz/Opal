@@ -47,9 +47,22 @@ pub fn run(args: &[String]) -> Result<()> {
         });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        if matches!(name, "editor" | "editor-text") {
+        if matches!(name, "editor" | "editor-text" | "editor-replace") {
+            use crate::photo::Preview;
+            let mode = match name {
+                "editor-text" => Preview::Select,
+                "editor-replace" => {
+                    let at = val("at")
+                        .and_then(|p| p.split_once(','))
+                        .and_then(|(x, y)| Some((x.parse::<u32>().ok()? as f32, y.parse::<u32>().ok()? as f32)))
+                        .ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+                    let text = val("replace").ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+                    Preview::Replace { at, text, export: has("image-only") }
+                }
+                _ => Preview::Markup,
+            };
             let path = args.get(1).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
-            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, name == "editor-text");
+            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, mode);
         }
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let style = match val("icons") {

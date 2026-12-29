@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.16
+
+### Русский
+
+**В редакторе Opal можно заменять распознанный текст прямо на снимке.**
+
+- Выберите **Выделить текст** и дважды щёлкните по слову. Для замены фразы выделите её и нажмите **Изменить** или `F2`.
+- Печатайте в поле под картинкой. Результат сразу виден на снимке. Opal подбирает шрифт, размер, цвет и восстанавливает фон по соседним пикселям. На сложном фоне и с редкими шрифтами совпадение может быть приблизительным.
+- Уточните шрифт и размер слева. **Как в оригинале** вернёт автоматический подбор.
+- `Enter` применяет правку, `Esc` отменяет ввод, `Ctrl+Z` возвращает исходные пиксели. Сохраните отдельную PNG-копию через `Ctrl+S`.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.16/Opal.exe).
+
+### English
+
+**Replace recognised text directly in a screenshot in the Opal image editor.**
+
+- Choose **Select text** and double-click a word. For a phrase, select it and click **Edit text** or press `F2`.
+- Type below the picture to see a live preview. Opal matches the font, size and colour and reconstructs the background from nearby pixels. Unusual fonts and complex backgrounds may differ from the original.
+- Fine-tune the font and size on the left. **Match original** restores the automatic settings.
+- `Enter` applies the change, `Esc` cancels typing, and `Ctrl+Z` restores the original pixels. Save a separate PNG copy with `Ctrl+S`.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.16/Opal.exe).
+
 ## 0.7.15
 
 ### Русский

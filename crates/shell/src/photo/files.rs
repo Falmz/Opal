@@ -89,7 +89,7 @@ pub(super) fn save_as(hwnd: HWND, pixels: &Pixels, original: Option<&str>) -> Re
     }
 }
 
-fn write_copy(path: &Path, pixels: &Pixels, replace: bool) -> Result<()> {
+pub(super) fn write_copy(path: &Path, pixels: &Pixels, replace: bool) -> Result<()> {
     if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
         return Err(E_INVALIDARG.into());
     }

@@ -1,0 +1,302 @@
+//! Match the ink of an OCR word against local Windows fonts. All lengths are
+//! in pixels of the original bitmap, independent of the editor zoom or DPI.
+use windows::core::HSTRING;
+use windows::Win32::{
+    Foundation::{COLORREF, SIZE},
+    Graphics::Gdi::*,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Typeface {
+    pub family: &'static str,
+    pub size: u32,
+    pub weight: u32,
+    pub italic: bool,
+    fine: bool,
+}
+
+pub(super) struct Glyphs {
+    pub w: u32,
+    pub h: u32,
+    pub alpha: Vec<u8>,
+    /// Ink origin relative to the pen on the baseline. Italics can overhang.
+    pub left: i32,
+    pub top: i32,
+    /// Pen displacement, including leading and trailing spaces.
+    pub advance: i32,
+}
+
+#[derive(Default)]
+struct Canvas {
+    dc: HDC,
+    font: HFONT,
+    bitmap: HBITMAP,
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // The DC is private. Destroy it first to deselect both objects,
+        // including on an early return from rasterisation.
+        unsafe {
+            if !self.dc.is_invalid() {
+                let _ = DeleteDC(self.dc);
+            }
+            if !self.font.is_invalid() {
+                let _ = DeleteObject(self.font.into());
+            }
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap.into());
+            }
+        }
+    }
+}
+
+fn units(text: &str) -> Option<Vec<u16>> {
+    if text.len() > 8192 || text.trim().is_empty() || text.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    Some(text.encode_utf16().collect())
+}
+
+pub(super) const FAMILIES: [&str; 7] = ["Segoe UI", "Arial", "Calibri", "Tahoma", "Consolas", "Times New Roman", "Verdana"];
+impl Typeface {
+    pub(super) fn render(&self, text: &str) -> Option<Glyphs> {
+        self.raster(&units(text)?)
+    }
+
+    fn raster(&self, text: &[u16]) -> Option<Glyphs> {
+        if self.fine && self.size <= 128 {
+            // Browser and DirectWrite screenshots often use fractional advances.
+            // Compare a second rasterisation with quarter-pixel positioning.
+            let large = Self { size: self.size * 4, ..*self };
+            if let Some(src) = large.draw(text) {
+                let left = src.left.div_euclid(4);
+                let top = src.top.div_euclid(4);
+                let dx = src.left.rem_euclid(4) as u32;
+                let dy = src.top.rem_euclid(4) as u32;
+                let w = (src.w + dx).div_ceil(4);
+                let h = (src.h + dy).div_ceil(4);
+                let mut sums = vec![0u16; (w * h) as usize];
+                for (y, row) in src.alpha.chunks_exact(src.w as usize).enumerate() {
+                    let start = (y + dy as usize) / 4 * w as usize;
+                    for (x, a) in row.iter().enumerate() {
+                        sums[start + (x + dx as usize) / 4] += u16::from(*a);
+                    }
+                }
+                let alpha = sums.into_iter().map(|a| ((a + 8) / 16) as u8).collect();
+                return Some(Glyphs { w, h, alpha, left, top, advance: (src.advance + 2) / 4 });
+            }
+        }
+        self.draw(text)
+    }
+    fn draw(&self, text: &[u16]) -> Option<Glyphs> {
+        if !(1..=512).contains(&self.size) {
+            return None;
+        }
+        unsafe {
+            let mut canvas = Canvas {
+                dc: CreateCompatibleDC(None),
+                font: CreateFontW(
+                    -(self.size as i32),
+                    0,
+                    0,
+                    0,
+                    self.weight as i32,
+                    u32::from(self.italic),
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    ANTIALIASED_QUALITY,
+                    0,
+                    &HSTRING::from(self.family),
+                ),
+                ..Default::default()
+            };
+            let dc = canvas.dc;
+            if dc.is_invalid() || canvas.font.is_invalid() || SelectObject(dc, canvas.font.into()).is_invalid() {
+                return None;
+            }
+            let mut metrics = TEXTMETRICW::default();
+            let mut size = SIZE::default();
+            if !GetTextMetricsW(dc, &mut metrics).as_bool() || !GetTextExtentPoint32W(dc, text, &mut size).as_bool() {
+                return None;
+            }
+            // Leave space for italic overhangs, combining marks and descenders.
+            let pad = (self.size as i32 / 2) + 3;
+            let width = size.cx.checked_add(2 * pad)?;
+            let height = metrics.tmHeight.checked_add(2 * pad)?;
+            if size.cx < 0 || !(1..=32767).contains(&width) || height < 1 || width.checked_mul(height)? > 4_194_304 {
+                return None;
+            }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            canvas.bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            if bits.is_null() || SelectObject(dc, canvas.bitmap.into()).is_invalid() {
+                return None;
+            }
+            let n = (width * height) as usize;
+            std::ptr::write_bytes(bits.cast::<u8>(), 0, n * 4);
+            SetTextColor(dc, COLORREF(0x00ffffff));
+            SetBkMode(dc, TRANSPARENT);
+            let baseline = pad + metrics.tmAscent;
+            if SetTextAlign(dc, TA_BASELINE) == u32::MAX || !TextOutW(dc, pad, baseline, text).as_bool() || !GdiFlush().as_bool() {
+                return None;
+            }
+            // GDI does not define the alpha channel. White on black gives
+            // per-pixel coverage through the grayscale green channel.
+            let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), n);
+            let stride = width as usize;
+            let top = pixels.iter().position(|p| p[1] != 0)? / stride;
+            let bottom = pixels.iter().rposition(|p| p[1] != 0)? / stride + 1;
+            let rows = pixels[top * stride..bottom * stride].chunks_exact(stride);
+            let (mut left, mut right) = (stride, 0);
+            for row in rows.clone() {
+                if let Some(x) = row.iter().position(|p| p[1] != 0) {
+                    left = left.min(x);
+                    right = right.max(row.iter().rposition(|p| p[1] != 0)? + 1);
+                }
+            }
+            let mut alpha = Vec::with_capacity((right - left) * (bottom - top));
+            for row in rows {
+                alpha.extend(row[left..right].iter().map(|p| p[1]));
+            }
+            Some(Glyphs { w: (right - left) as u32, h: (bottom - top) as u32, alpha, left: left as i32 - pad, top: top as i32 - baseline, advance: size.cx })
+        }
+    }
+
+    pub(super) fn error(&self, text: &str, alpha: &[u8], w: u32, h: u32) -> f32 {
+        self.render(text).map_or(10., |g| difference(&g, alpha, w, h))
+    }
+
+    pub(super) fn estimate(text: &str, alpha: &[u8], w: u32, h: u32) -> Option<Self> {
+        if !(1..=8192).contains(&w) || !(1..=512).contains(&h) || alpha.len() != (w * h) as usize || !alpha.iter().any(|&v| v > 0) {
+            return None;
+        }
+        let text = units(text)?;
+        if text.len() > 128 {
+            return None;
+        }
+        let mut choices = Vec::new();
+        // Infer the em size from a probe of the *same* word. A run of
+        // lowercase letters can be much shorter than the font's cap height.
+        let probe = (h * 4 / 3).clamp(12, 40);
+        for family in FAMILIES {
+            for weight in [400, 700, 600] {
+                if weight == 600 && family != "Segoe UI" {
+                    continue;
+                }
+                for italic in [false, true] {
+                    let mut face = Self { family, size: probe, weight, italic, fine: false };
+                    let Some(sample) = face.raster(&text) else { continue };
+                    let sx = w as f32 / sample.w as f32;
+                    let sy = h as f32 / sample.h as f32;
+                    let size = (probe as f32 * (sx + sy) / 2.).round().clamp(4., 512.) as u32;
+                    let glyph = if size == probe {
+                        sample
+                    } else {
+                        face.size = size;
+                        let Some(actual) = face.raster(&text) else { continue };
+                        actual
+                    };
+                    let error = difference(&glyph, alpha, w, h);
+                    if error == 0. {
+                        return Some(face);
+                    }
+                    choices.push((error, face));
+                }
+            }
+        }
+        // Hinting rounds small type to whole pixels. Try neighbouring sizes
+        // for just the closest matches instead of sweeping every font size.
+        choices.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = *choices.first()?;
+        for &(_, face) in choices.iter().take(6) {
+            for step in [-1, 1, -2, 2] {
+                let candidate = Self { size: face.size.saturating_add_signed(step), ..face };
+                if let Some(glyph) = candidate.raster(&text) {
+                    let error = difference(&glyph, alpha, w, h);
+                    if error < best.0 {
+                        best = (error, candidate);
+                        if error == 0. {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        if best.0 > 0.1 && h <= 68 && w <= 480 {
+            // A fixed-pitch face should keep the same whole-pixel cell spacing.
+            for &(_, face) in choices.iter().take(5).filter(|(_, f)| f.family != "Consolas") {
+                for step in [-2, -1, 0, 1, 2] {
+                    let f = Self { size: face.size.saturating_add_signed(step).max(4), fine: true, ..face };
+                    if let Some(g) = f.raster(&text) {
+                        let error = difference(&g, alpha, w, h);
+                        if error < best.0 {
+                            best = (error, f);
+                        }
+                    }
+                }
+            }
+        }
+        Some(best.1)
+    }
+}
+
+// Compare normalised ink shapes and the unscaled dimensions. Sampling is
+// bounded even when the input is a large title. Squared coverage in the
+// denominator stops thin, mostly empty glyphs winning by default.
+fn difference(glyph: &Glyphs, alpha: &[u8], w: u32, h: u32) -> f32 {
+    let (cols, rows) = (w.min(192), h.min(48));
+    let mut diff = 0u32;
+    let mut norm = 0u32;
+    for y in 0..rows {
+        let ay = (2 * y + 1) * h / (2 * rows) * w;
+        let by = (2 * y + 1) * glyph.h / (2 * rows) * glyph.w;
+        for x in 0..cols {
+            let ax = (2 * x + 1) * w / (2 * cols);
+            let bx = (2 * x + 1) * glyph.w / (2 * cols);
+            let a = u32::from(alpha[(ay + ax) as usize]);
+            let b = u32::from(glyph.alpha[(by + bx) as usize]);
+            diff += a.abs_diff(b).pow(2);
+            norm += a * a + b * b;
+        }
+    }
+    let width_error = glyph.w.abs_diff(w) as f32 / w as f32;
+    let height_error = glyph.h.abs_diff(h) as f32 / h as f32;
+    diff as f32 / norm.max(1) as f32 + 0.7 * width_error + 0.4 * height_error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_regular_and_bold_faces_from_tightly_cropped_ink() {
+        for (text, family, weight, italic) in [("Пример", "Segoe UI", 400, false), ("Windows", "Arial", 700, true)] {
+            let face = Typeface { family, size: 30, weight, italic, fine: false };
+            let ink = face.render(text).unwrap();
+            assert_eq!(ink.alpha.len(), (ink.w * ink.h) as usize);
+            assert!(ink.top < 0 && ink.advance > 0);
+            let found = Typeface::estimate(text, &ink.alpha, ink.w, ink.h).unwrap();
+            assert_eq!(found, face);
+        }
+    }
+
+    #[test]
+    fn keeps_the_pen_position_separate_from_the_ink() {
+        let face = Typeface { family: "Consolas", size: 26, weight: 400, italic: false, fine: false };
+        let plain = face.render("A").unwrap();
+        let padded = face.render(" A ").unwrap();
+        assert_eq!(plain.alpha, padded.alpha);
+        assert_eq!(plain.top, padded.top);
+        assert!(padded.left > plain.left && padded.advance > plain.advance);
+        assert!(face.render("\r\n").is_none());
+        assert!(Typeface::estimate("x", &[255], 2, 2).is_none());
+        assert!(Typeface::estimate("x", &[0], 1, 1).is_none());
+    }
+}

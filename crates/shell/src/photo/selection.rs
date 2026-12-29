@@ -59,6 +59,9 @@ impl Selection {
         *self = Self::default();
     }
 
+    pub(super) fn edges(&self) -> Option<(Edge, Edge)> {
+        self.span
+    }
     pub(super) fn active(&self) -> bool {
         self.span.is_some()
     }
