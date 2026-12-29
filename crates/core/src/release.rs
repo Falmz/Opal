@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "Falmz/smooth";
+pub const REPO: &str = "Falmz/Opal";
 /// The file of a release that is the program.
 const FILE: &str = "Opal.exe";
 const LEGACY_FILE: &str = "smooth.exe";
@@ -51,8 +51,18 @@ pub struct Release {
     pub page: String,
 }
 
-/// The answer of `/repos/…/releases/latest` or the matching `smooth-update.json` release asset.
+/// Only the current repository is valid in a GitHub API response.
 pub fn read(json: &str) -> Option<Release> {
+    read_for(json, REPO)
+}
+
+/// The release asset smooth-update.json keeps the URL shape that installed
+/// Smooth and Opal versions through 0.7.12 require. Fetch it from REPO only.
+pub fn read_manifest(json: &str) -> Option<Release> {
+    read_for(json, "Falmz/smooth")
+}
+
+fn read_for(json: &str, repo: &str) -> Option<Release> {
     let v: Value = serde_json::from_str(json).ok()?;
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     if v.get("draft")?.as_bool()? || v.get("prerelease")?.as_bool()? {
@@ -69,22 +79,27 @@ pub fn read(json: &str) -> Option<Release> {
         Some((name, file))
     })?;
     let digest = text(file, "digest").to_lowercase();
+    let api = file.get("url")?.as_str()?;
+    let id = api.strip_prefix(&format!("https://api.github.com/repos/{repo}/releases/assets/"))?;
+    if id.is_empty()
+        || !id.bytes().all(|b| b.is_ascii_digit())
+        || text(file, "browser_download_url") != format!("https://github.com/{repo}/releases/download/{tag}/{name}")
+        || text(&v, "html_url") != format!("https://github.com/{repo}/releases/tag/{tag}")
+    {
+        return None;
+    }
+    // Never navigate to or download from the historical repository name.
     let r = Release {
         version,
         notes: notes(&text(&v, "body")),
-        url: text(file, "browser_download_url"),
-        api: text(file, "url"),
+        url: format!("https://github.com/{REPO}/releases/download/{tag}/{name}"),
+        api: format!("https://api.github.com/repos/{REPO}/releases/assets/{id}"),
         size: file.get("size")?.as_u64()?,
         sum: digest.strip_prefix("sha256:")?.into(),
-        page: text(&v, "html_url"),
+        page: format!("https://github.com/{REPO}/releases/tag/{tag}"),
     };
-    let id = r.api.strip_prefix(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))?;
-    let ours = !id.is_empty()
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
-        && r.page == format!("https://github.com/{REPO}/releases/tag/{tag}");
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
-    (ours && whole).then_some(r)
+    whole.then_some(r)
 }
 
 /// The Markdown of a release as plain lines.
@@ -177,18 +192,44 @@ impl Memory {
 mod tests {
     use super::*;
 
-    fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
-        let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/Falmz/smooth/releases/tag/v0.3.0",
+    fn example() -> Value {
+        serde_json::json!({
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/Falmz/Opal/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/Falmz/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/Falmz/smooth/releases/download/v0.3.0/smooth.exe",
+                "url": "https://api.github.com/repos/Falmz/Opal/releases/assets/1",
+                "browser_download_url": "https://github.com/Falmz/Opal/releases/download/v0.3.0/smooth.exe",
             }],
-        });
+        })
+    }
+
+    fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
+        let mut v = example();
         change(&mut v);
         read(&v.to_string())
+    }
+
+    #[test]
+    fn old_manifest_is_checked_then_mapped_to_the_current_repository() {
+        let api = example().to_string();
+        for api in [api.clone(), api.replace("smooth.exe", "Opal.exe")] {
+            let legacy = api.replace("Falmz/Opal", "Falmz/smooth");
+            let release = read(&api).unwrap();
+            assert_eq!(read_manifest(&legacy), Some(release));
+            assert_eq!(read(&legacy), None);
+            for broken in [
+                legacy.replace("Falmz/smooth/releases/tag", "Falmz/Opal/releases/tag"),
+                legacy.replace("Falmz/smooth/releases/download", "Falmz/Opal/releases/download"),
+                legacy.replace("Falmz/smooth/releases/assets", "Falmz/Opal/releases/assets"),
+                legacy.replace("Falmz/smooth", "other/smooth"),
+                legacy.replace("assets/1", "assets/1?x"),
+                legacy.replace("download/v0.3.0", "download/v0.3.1"),
+                legacy.replace("sha256:", "missing:"),
+            ] {
+                assert_eq!(read_manifest(&broken), None);
+            }
+        }
     }
 
     #[test]
@@ -213,7 +254,7 @@ mod tests {
         let add_opal = |v: &mut Value| {
             let mut file = v["assets"][0].clone();
             file["name"] = "Opal.exe".into();
-            file["browser_download_url"] = "https://github.com/Falmz/smooth/releases/download/v0.3.0/Opal.exe".into();
+            file["browser_download_url"] = "https://github.com/Falmz/Opal/releases/download/v0.3.0/Opal.exe".into();
             v["assets"].as_array_mut().unwrap().push(file);
         };
         assert!(answer(add_opal).unwrap().url.ends_with("/Opal.exe"));
@@ -244,7 +285,7 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/Falmz/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/Falmz/Opal/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]
@@ -252,12 +293,12 @@ mod tests {
         for tag in ["v0.3.1", "0.3.0", "v00.3.0", "vv0.3.0", "v0.3.0 "] {
             assert_eq!(answer(|v| v["tag_name"] = tag.into()), None);
         }
-        assert_eq!(answer(|v| v["html_url"] = "https://github.com/Falmz/smooth/releases/tag/v0.3.1".into()), None);
+        assert_eq!(answer(|v| v["html_url"] = "https://github.com/Falmz/Opal/releases/tag/v0.3.1".into()), None);
         for file in ["v0.3.1/smooth.exe", "v0.3.0/other.exe", "v0.3.0/smooth.exe?redirect", "v0.3.0/../smooth.exe"] {
-            assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = format!("https://github.com/Falmz/smooth/releases/download/{file}").into()), None);
+            assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = format!("https://github.com/Falmz/Opal/releases/download/{file}").into()), None);
         }
         for id in ["", "123/456", "123?", "abc", "+123", "123#"] {
-            assert_eq!(answer(|v| v["assets"][0]["url"] = format!("https://api.github.com/repos/Falmz/smooth/releases/assets/{id}").into()), None);
+            assert_eq!(answer(|v| v["assets"][0]["url"] = format!("https://api.github.com/repos/Falmz/Opal/releases/assets/{id}").into()), None);
         }
     }
     #[test]

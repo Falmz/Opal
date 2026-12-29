@@ -34,7 +34,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p,at.monitor) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -49,7 +49,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (self.st.bar_for(at.monitor).floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -62,16 +62,16 @@ impl App {
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
+                let mut v = self.st.pins_for(at.monitor).to_vec();
                 if !v.contains(&id) {
                     v.push(id);
                 }
-                self.set(|c| c.bar.pins = Some(v));
+                self.edit_bar(at.monitor, |c| c.bar.pins = Some(v));
             }
             Act::Unpin(id) => {
-                let mut v = self.st.pins().to_vec();
+                let mut v = self.st.pins_for(at.monitor).to_vec();
                 v.retain(|p| *p != id);
-                self.set(|c| c.bar.pins = Some(v));
+                self.edit_bar(at.monitor, |c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
                 let mut v = crate::views::start::pinned(&self.st);
@@ -91,12 +91,12 @@ impl App {
                     jobs::uninstall(&self.link, a);
                 }
             }
-            Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
+            Act::HideApp(id) => self.edit_bar(at.monitor, |c| c.bar.hidden_apps.push(id)),
             Act::ChooseIcon(id) => {
                 self.close(false);
-                jobs::choose_icon(&self.link, id);
+                jobs::choose_icon(&self.link, id, self.st.profile_key(at.monitor).map(str::to_owned));
             }
-            Act::ResetIcon(id) => self.set(|c| {
+            Act::ResetIcon(id) => self.edit_bar(at.monitor, |c| {
                 c.bar.icons.remove(&id);
             }),
             Act::CloseApp(id) => {
@@ -368,6 +368,30 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::SelectBar(id) => {
+                self.st.bar_target = id.filter(|&m| self.st.display(m).is_some());
+                self.dirty |= topic::ALL;
+            }
+            Act::SetBar(id, f) => self.set_bar(Some(id), |cfg| f(cfg)),
+            Act::ResetBar(id) => {
+                if let Some(key) = self.st.display(id).map(|d| d.key.clone()) {
+                    self.set(|c| {
+                        c.monitor_bars.remove(&key);
+                    });
+                }
+            }
+            Act::ShowBar(id, enabled) => {
+                if let Some(key) = self.st.display(id).filter(|d| !d.primary).map(|d| d.key.clone()) {
+                    self.set(|c| c.profile(&key).enabled = enabled);
+                }
+            }
+            Act::OpenBarTray(id) => {
+                if self.screen(id).is_some() {
+                    self.set_bar(Some(id), |_| {});
+                    self.open(What::Quick(Quick::Tray), Some(id), None);
+                }
+            }
+            Act::ToggleTrayPin(key) => self.edit_bar(at.monitor, |c| c.bar.toggle_tray_pin(&key)),
             Act::SelectColor(key) => {
                 self.set_field(None);
                 self.st.color_key = key;

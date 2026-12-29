@@ -45,8 +45,8 @@ pub struct Cargo {
 }
 
 /// Which island a panel grows out of, if it does.
-pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+pub fn grows_from(st: &State, w: &What, monitor: isize) -> Option<Island> {
+    if st.bar_for(monitor).floating_panels {
         None
     } else {
         panel_owner(w)
@@ -114,9 +114,15 @@ pub struct Shown {
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
-    /// An island under the pointer while it is being dragged, and the pointer's place.
-    pub held: Option<(Island, f32)>,
+    /// Island, local pointer coordinate and the screen where the drag began.
+    pub held: Option<(Island, f32, isize)>,
     pub cargo: Option<Cargo>,
+}
+
+impl Shown {
+    fn held_on(&self, monitor: isize) -> Option<(Island, f32)> {
+        self.held.filter(|h| h.2 == monitor).map(|(island, x, _)| (island, x))
+    }
 }
 
 /// The layers of a screen, from the top.
@@ -183,7 +189,7 @@ impl Overlay {
         })
     }
     fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
-        let scale = m.scale * st.cfg.general.size.factor();
+        let scale = m.scale * st.size_for(m.id).factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
@@ -277,12 +283,12 @@ impl Overlay {
             return;
         }
         let height = (layout::STRIP * self.scale).round() as i32;
-        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
+        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.bar_for(self.m.id).edge == Edge::Top, height);
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
         let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
-        match st.cfg.bar.edge {
+        match st.bar_for(self.m.id).edge {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         }
@@ -296,11 +302,11 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what, p.monitor)?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
-        if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
-            let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
+        if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray | Quick::SharedTray))) {
+            let old = self.surface(Slot::Bar(Island::Status)).filter(|s| matches!(s.what, What::Quick(Quick::Tray | Quick::SharedTray)));
             if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
                 let dx = old.rect.x - new.x;
                 places.retain_mut(|(i, r)| {
@@ -314,12 +320,14 @@ impl Overlay {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held {
+        let dragged = shown.held_on(self.m.id);
+        if let Some((i, x)) = dragged {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = x - p.1.w / 2.0;
             }
         }
-        let bottom = st.cfg.bar.edge == Edge::Bottom;
+        let bar = st.bar_for(self.m.id);
+        let bottom = bar.edge == Edge::Bottom;
         let edge = if bottom { (0.5, 1.0) } else { (0.5, 0.0) };
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
@@ -332,7 +340,7 @@ impl Overlay {
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    let held = dragged.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
@@ -382,7 +390,7 @@ impl Overlay {
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
-        let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let apps = places.iter().find(|i| i.0 == Island::Apps && bar.magnify).map(|i| i.1);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
@@ -390,7 +398,7 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                w if bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -505,7 +513,7 @@ impl Overlay {
     /// The open popover and what is between it and the edge, on the desktop.
     pub fn nest(&self, st: &State) -> Option<Rect> {
         let r = self.pop.as_ref()?.rect;
-        let r = if st.cfg.bar.edge == Edge::Bottom { rect(r.x, r.y, r.w, self.ctx.h - r.y) } else { rect(r.x, 0.0, r.w, r.bottom()) };
+        let r = if st.bar_for(self.m.id).edge == Edge::Bottom { rect(r.x, r.y, r.w, self.ctx.h - r.y) } else { rect(r.x, 0.0, r.w, r.bottom()) };
         Some(px(r, self.scale).offset(self.m.x as f32, self.m.y as f32))
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand.
@@ -530,7 +538,7 @@ impl Overlay {
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
-            let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
+            let y = if st.bar_for(self.m.id).edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
@@ -551,7 +559,7 @@ impl Overlay {
     /// The part between the middle of an island and the edge of the screen. It belongs to the island
     /// too: the edge is easy to hit, and the pointer is there when it has called the bar.
     fn to_the_edge(&self, st: &State, r: Rect) -> Rect {
-        match st.cfg.bar.edge {
+        match st.bar_for(self.m.id).edge {
             Edge::Bottom => rect(r.x, r.cy(), r.w, self.ctx.h - r.cy()),
             Edge::Top => rect(r.x, 0.0, r.w, r.cy()),
         }
@@ -647,7 +655,7 @@ impl Overlay {
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let x = from.unwrap_or(self.ctx.w / 2.0);
-        let dy = if st.cfg.bar.edge == Edge::Bottom { 76.0 } else { -76.0 } * self.scale;
+        let dy = if st.bar_for(self.m.id).edge == Edge::Bottom { 76.0 } else { -76.0 } * self.scale;
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
@@ -720,12 +728,12 @@ impl Overlay {
             self.wake();
             self.hide_at = Some(Instant::now() + time);
         }
-        let _ = self.touch.at(x * self.scale, if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
+        let _ = self.touch.at(x * self.scale, if st.bar_for(self.m.id).edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
-        let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
+        let dy = if st.bar_for(self.m.id).edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }
     /// Would something of this size show here, with the pointer there on the desktop?
@@ -869,16 +877,23 @@ impl Drop for Overlay {
 mod tests {
     use super::*;
     #[test]
+    fn dragged_island_belongs_to_the_originating_monitor() {
+        let shown = Shown { held: Some((Island::Status, 120.0, 22)), ..Default::default() };
+        assert_eq!(shown.held_on(22), Some((Island::Status, 120.0)));
+        assert_eq!(shown.held_on(11), None);
+    }
+
+    #[test]
     fn floating_panels_leave_their_islands_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
-                assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
+                assert_eq!(grows_from(&st, &what, 0), (!floating).then_some(Island::Pill));
             }
-            assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
-            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+            assert_eq!(grows_from(&st, &What::Quick(Quick::Main), 0), (!floating).then_some(Island::Status));
+            assert_eq!(grows_from(&st, &What::Widget(Island::Github), 0), None);
         }
     }
     #[test]

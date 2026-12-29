@@ -76,6 +76,20 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         st.main = 1;
+        // Offscreen previews use the actual monitor layout only when requested.
+        // The live configuration and the desktop itself are never read or changed.
+        if name == "settings-bar" && has("displays") {
+            st.bar_displays = BarDisplay::connected(&os::util::monitors());
+            if let Some(d) = val("display").and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).and_then(|i| st.bar_displays.get(i)) {
+                st.bar_target = Some(d.id);
+                if has("separate") {
+                    let p = st.cfg.profile(&d.key);
+                    p.bar.edge = smooth_core::config::Edge::Top;
+                    p.bar.panel_opacity = 0.72;
+                    p.bar.icon_opacity = 0.90;
+                }
+            }
+        }
         if st.cfg.look.wallpaper_engine || !st.cfg.look.colors.is_empty() {
             st.pal = st.cfg.look.palette(!has("light"), st.accent, st.engine_accents.get(&1).copied(), st.look.accent);
         }
@@ -594,13 +608,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, bottom: bool) -> 
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h), panel_opacity(st, &what));
+                    glass(p, st, r, views::radius(&what, r.h), panel_opacity(st, &what, ctx.monitor));
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h), panel_opacity(st, x));
+                glass(p, st, r, views::radius(x, r.h), panel_opacity(st, x, ctx.monitor));
                 view_at(p, st, ctx, x, r, bottom);
             }
         }
@@ -831,4 +845,63 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+#[cfg(test)]
+mod monitor_controls {
+    use super::*;
+    use smooth_core::config::Edge;
+
+    #[test]
+    fn settings_actions_edit_the_selected_display_not_the_host() -> Result<()> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { RoUninitialize() }
+            }
+        }
+        let _apartment = Apartment;
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let gfx = Gfx::new()?;
+        let mut st = State::new(Default::default(), os::util::system_look());
+        st.bar_displays = (1..=4).map(|id| BarDisplay { id, name: "Monitor".into(), key: format!("screen-{id}"), width: 1920, height: 1080, primary: id == 1 }).collect();
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920., h: 1080. };
+        let actions = |st: &State| -> Result<Vec<Act>> {
+            let mut v = vec![];
+            gfx.offscreen(612, 720, 1., |p| {
+                let mut ui = Ui::new(p, st, ctx);
+                views::body(&mut ui, &What::Settings(Page::Bar));
+                v = ui.out.spots.into_iter().map(|s| s.act).collect();
+            })?;
+            Ok(v)
+        };
+        let shared = actions(&st)?;
+        assert!(shared.iter().any(|a| matches!(a, Act::SelectBar(Some(4)))));
+        assert!(shared.iter().all(|a| !matches!(a, Act::SetBar(_, _) | Act::ShowBar(_, _))));
+        st.bar_target = Some(2);
+        let selected = actions(&st)?;
+        assert!(selected.iter().any(|a| matches!(a, Act::ShowBar(2, false))));
+        assert!(!selected.iter().any(|a| matches!(a, Act::Set(_))));
+        let before = st.cfg.bar.clone();
+        for a in selected {
+            if let Act::SetBar(id, f) = a {
+                assert_eq!(id, 2);
+                st.cfg.edit_profile("screen-2", |c| f(c));
+                if st.bar_for(2).edge == Edge::Top {
+                    break;
+                }
+            }
+        }
+        assert_eq!(st.bar_for(2).edge, Edge::Top);
+        assert_eq!(st.bar_for(1), &before);
+        assert_eq!(st.bar_for(3), &before);
+        assert!(actions(&st)?.iter().any(|a| matches!(a, Act::ResetBar(2))));
+        st.bar_target = Some(1);
+        assert!(!actions(&st)?.iter().any(|a| matches!(a, Act::ShowBar(_, _))));
+        Ok(())
+    }
 }

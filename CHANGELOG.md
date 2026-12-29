@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.13
+
+### Русский
+
+**Теперь панель задач Opal можно настроить отдельно для каждого монитора.** Например, оставьте её снизу на основном экране, а на вертикальном переместите вверх и уменьшите значки.
+
+- Откройте **Настройки → Панель**, выберите монитор по названию и разрешению и нажмите **Настроить отдельно**. Первая правка на выбранном мониторе тоже создаёт отдельный профиль.
+- У каждого экрана могут быть свои размер и прозрачность панели, положение, автоскрытие, виджеты, стиль значков, закреплённые приложения и значки трея. На дополнительном экране панель можно отключить.
+- Вкладка **Общие** меняет панели без отдельного профиля. Кнопка **Вернуть общие** удалит отдельные настройки выбранного монитора.
+- Opal проверяет обновления в **Falmz/Opal**. Файлы для обновления с прежнего адреса Smooth сохранены.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.13/Opal.exe).
+
+### English
+
+**You can now customise the Opal bar for each monitor.** Keep it at the bottom of the main display and move it to the top of a portrait display with smaller icons.
+
+- Open **Settings → Bar**, choose a display by name and resolution, and click **Customise separately**. Your first change on a selected display also creates a separate profile.
+- Each display can have its own size, transparency, position, auto-hide behaviour, widgets, icon style, pinned apps and tray icons. You can hide the bar entirely on secondary displays.
+- **Shared** applies to displays without their own profile. Choose **Use shared settings** to remove a display’s custom profile.
+- Opal checks for updates at **Falmz/Opal**. The legacy update files remain available for earlier versions.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.13/Opal.exe).
+
 ## 0.7.12
 
 ### Русский

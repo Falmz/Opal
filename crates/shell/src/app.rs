@@ -469,14 +469,14 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        if !self.st.cfg.bar.order.contains(&Island::BatteryHub) {
+        if !self.st.uses_island(Island::BatteryHub) {
             self.cancel(Tick::Batteries);
             self.st.battery_hub = Default::default();
         } else if !self.st.battery_busy && !self.waiting(Tick::Batteries) {
             self.after(Tick::Batteries, 250);
         }
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.screens.iter().any(|s| self.st.bar_for(s.m.id).order.iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -524,7 +524,7 @@ impl App {
     }
 
     pub fn refresh_batteries(&mut self, manual: bool) {
-        if self.st.battery_busy || !self.st.cfg.bar.order.contains(&Island::BatteryHub) {
+        if self.st.battery_busy || !self.st.uses_island(Island::BatteryHub) {
             return;
         }
         // A few receivers answer battery requests with input reports. Give Windows
@@ -660,7 +660,7 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.uses_island(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -943,7 +943,7 @@ impl App {
             }
             Msg::Batteries(snapshot) => {
                 st.battery_busy = false;
-                if st.cfg.bar.order.contains(&Island::BatteryHub) {
+                if st.uses_island(Island::BatteryHub) {
                     st.battery_hub = snapshot;
                     self.dirty |= topic::BATTERIES;
                     self.later(Tick::Batteries, 60_000);
@@ -1009,12 +1009,17 @@ impl App {
                 st.icons.borrow_mut().remove(&id);
                 let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
                 let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
-                if start.is_some() || bar.is_some() {
+                if start.is_some() || bar.is_some() || st.cfg.monitor_bars.values().any(|p| p.bar.pins.as_ref().is_some_and(|v| v.contains(&id))) {
                     let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
                     let (start, bar) = (start.map(without), bar.map(without));
                     self.set(|c| {
                         c.bar.start_pins = start.or(c.bar.start_pins.take());
                         c.bar.pins = bar.or(c.bar.pins.take());
+                        for p in c.monitor_bars.values_mut() {
+                            if let Some(v) = &mut p.bar.pins {
+                                v.retain(|k| k != &id);
+                            }
+                        }
                     });
                 }
                 self.windows();
@@ -1122,7 +1127,7 @@ impl App {
                 if request != self.wallpaper_request {
                     return;
                 }
-                if st.cfg.bar.icon_style == IconStyle::Wallpaper && st.icon_accents != icon_accents {
+                if st.cfg.bars().any(|b| b.icon_style == IconStyle::Wallpaper) && st.icon_accents != icon_accents {
                     st.icon_accents = icon_accents;
                     self.dirty |= topic::ICONS;
                 }
@@ -1141,8 +1146,15 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
-            Msg::ChosenIcon(id, path) => self.set(move |c| {
-                c.bar.icons.insert(id.clone(), path.clone());
+            Msg::ChosenIcon(id, path, key) => self.set(move |c| {
+                let bar = match key {
+                    Some(k) => match c.monitor_bars.get_mut(&k) {
+                        Some(p) => &mut p.bar,
+                        None => return,
+                    },
+                    None => &mut c.bar,
+                };
+                bar.icons.insert(id, path);
             }),
             Msg::Picked(p) => self.picked(p),
         }
@@ -1192,7 +1204,7 @@ impl App {
     pub fn wallpaper(&mut self) {
         self.wallpaper_request = self.wallpaper_request.wrapping_add(1);
         let glass = self.wallpaper_glass();
-        let icons = self.st.cfg.bar.icon_style == IconStyle::Wallpaper;
+        let icons = self.st.cfg.bars().any(|b| b.icon_style == IconStyle::Wallpaper);
         let count = if glass || icons { self.screens.len() } else { 1 };
         let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
         jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass, icons);
@@ -1213,17 +1225,30 @@ impl App {
         }
     }
 
-    fn monitors(&self) -> Vec<util::Monitor> {
+    fn monitors(&self) -> (Vec<BarDisplay>, Vec<util::Monitor>) {
         let all = util::monitors();
-        match self.run.screens {
-            0 if self.st.cfg.bar.all_screens => all,
-            0 => all.into_iter().take(1).collect(),
-            bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
-        }
+        let displays = BarDisplay::connected(&all);
+        let active = all
+            .into_iter()
+            .enumerate()
+            .filter(|(n, _)| match self.run.screens {
+                0 => displays[*n].enabled(&self.st.cfg),
+                bits => bits.checked_shr(*n as u32).unwrap_or(0) & 1 == 1,
+            })
+            .map(|(_, m)| m)
+            .collect();
+        (displays, active)
     }
     fn build(&mut self) -> Result<()> {
+        let (displays, active) = self.monitors();
+        let target = self.st.bar_target.and_then(|id| self.st.display(id)).and_then(|old| displays.iter().find(|d| d.key == old.key)).map(|d| d.id);
+        self.st.bar_target = target;
+        self.st.local_tasks.retain(|id, _| displays.iter().any(|d| d.id == *id && self.st.bar_displays.iter().any(|old| old.id == *id && old.key == d.key)));
+        self.st.bar_displays = displays;
+        let pairs: Vec<_> = self.st.wins.iter().filter_map(|w| Some((w.hwnd, self.st.owner.get(&w.hwnd)?.clone()))).collect();
+        self.st.arrange_local(&pairs);
         self.screens.clear();
-        for m in self.monitors() {
+        for m in active {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
         for s in &self.screens {
@@ -1247,8 +1272,8 @@ impl App {
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
         let same = {
-            let now = self.monitors();
-            now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
+            let (displays, now) = self.monitors();
+            displays == self.st.bar_displays && now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
         if same {
             if self.gfx.recover() {
@@ -1324,9 +1349,10 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        wins::FOLLOW.store(self.screens.iter().any(|s| self.st.bar_for(s.m.id).hide == Hide::Covered), Relaxed);
         for s in &mut self.screens {
+            let bar = self.st.bar_for(s.m.id);
+            let on = bar.reserve_space && bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
             s.reserve(&self.st, on);
         }
     }
@@ -1363,7 +1389,15 @@ impl App {
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let fixed: Vec<_> = st.cfg.monitor_bars.iter().filter_map(|(k, p)| Some((k.clone(), mend(p.bar.pins.as_deref()?)))).collect();
+        self.set(|c| {
+            (c.bar.pins, c.bar.start_pins) = (bar, start);
+            for (key, pins) in fixed {
+                if let Some(p) = c.monitor_bars.get_mut(&key) {
+                    p.bar.pins = Some(pins);
+                }
+            }
+        });
     }
 
     /// Read the list of windows and match them with apps.
@@ -1394,6 +1428,7 @@ impl App {
             self.pins_were.clone_from(&pins);
         }
         let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        st.arrange_local(&pairs);
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1420,7 +1455,7 @@ impl App {
         self.reached.clear();
         for s in &self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
+            if self.st.bar_for(s.m.id).hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
@@ -1468,7 +1503,7 @@ impl App {
             let full = self.covered.contains(&id);
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
-            let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
+            let away = full || self.st.bar_for(id).hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
@@ -1519,7 +1554,7 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.bar_for(s.m.id).edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -1586,13 +1621,13 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            What::Start if self.st.bar_for(monitor).floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !self.st.bar_for(monitor).floating_panels || crate::overlay::panel_owner(&what).is_none() {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
@@ -2150,6 +2185,20 @@ impl App {
 
     // Settings and files.
 
+    /// Settings explicitly select a monitor. Direct actions on a bar use its
+    /// separate profile only when one has already been created.
+    pub fn set_bar(&mut self, target: Option<isize>, f: impl FnOnce(&mut Config)) {
+        if let Some(id) = target {
+            let Some(key) = self.st.display(id).map(|d| d.key.clone()) else { return };
+            self.set(|cfg| cfg.edit_profile(&key, f));
+        } else {
+            self.set(f);
+        }
+    }
+    pub fn edit_bar(&mut self, id: isize, f: impl FnOnce(&mut Config)) {
+        self.set_bar(self.st.profile_key(id).map(|_| id), f);
+    }
+
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -2168,7 +2217,22 @@ impl App {
             self.look();
             self.after(Tick::Restyle, 25);
         }
-        let icon_style_changed = was.bar.icon_style != now.bar.icon_style;
+        let mut reshape = was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens;
+        let mut icon_style_changed = was.bar.icon_style != now.bar.icon_style;
+        let mut icons_changed = false;
+        let mut tasks_changed = false;
+        let mut auto_hide_changed = false;
+        for display in &self.st.bar_displays {
+            let before = was.monitor_bars.get(&display.key);
+            let after = now.monitor_bars.get(&display.key);
+            let a = before.map_or(&was.bar, |p| &p.bar);
+            let b = after.map_or(&now.bar, |p| &p.bar);
+            reshape |= display.enabled(&was) != display.enabled(&now) || a.edge != b.edge || before.map_or(was.general.size, |p| p.size) != after.map_or(now.general.size, |p| p.size);
+            auto_hide_changed |= a.hide != b.hide || a.reserve_space != b.reserve_space;
+            icon_style_changed |= a.icon_style != b.icon_style;
+            icons_changed |= a.icons != b.icons || a.magnify != b.magnify || a.icon_size != b.icon_size;
+            tasks_changed |= before.is_some() != after.is_some() || a.pins != b.pins || a.hidden_apps != b.hidden_apps;
+        }
         if icon_style_changed {
             self.st.icon_accents.clear();
         }
@@ -2182,15 +2246,19 @@ impl App {
                 self.after(Tick::Engine, 0);
             }
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if reshape {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
             }
-        } else if was.look.glass != now.look.glass || icon_style_changed && now.bar.icon_style == IconStyle::Wallpaper {
+        } else if was.look.glass != now.look.glass || icon_style_changed && now.bars().any(|b| b.icon_style == IconStyle::Wallpaper) {
             self.wallpaper();
+        }
+        if auto_hide_changed || reshape {
+            self.reserve();
+            self.look_around();
         }
         let g = |c: &Config| {
             let g = &c.general;
@@ -2239,13 +2307,13 @@ impl App {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
-        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
+        if tasks_changed || was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
-        if icon_style_changed || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if icons_changed || icon_style_changed || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

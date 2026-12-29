@@ -58,12 +58,12 @@ pub fn look(link: &Link) {
 fn latest(mut get: impl FnMut(&str) -> Option<String>) -> Answer {
     // The anonymous API quota is shared by everyone on the same public IP.
     // Releases also carry a public copy of the metadata, subject to the same checks.
-    for url in [format!("https://api.github.com/repos/{REPO}/releases/latest"), format!("https://github.com/{REPO}/releases/latest/download/smooth-update.json")] {
-        if let Some(r) = get(&url).and_then(|json| release::read(&json)) {
-            return Answer::Newest(r);
-        }
+    let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    if let Some(r) = get(&api).as_deref().and_then(release::read) {
+        return Answer::Newest(r);
     }
-    Answer::Silence
+    let manifest = format!("https://github.com/{REPO}/releases/latest/download/smooth-update.json");
+    get(&manifest).as_deref().and_then(release::read_manifest).map_or(Answer::Silence, Answer::Newest)
 }
 
 /// Prepare the replacement off the UI thread, but let the UI decide when to restart.
@@ -219,8 +219,18 @@ mod tests {
             requests.push(url.to_owned());
             (requests.len() == 2).then(|| json.clone())
         });
-        assert_eq!(requests, ["https://api.github.com/repos/Falmz/smooth/releases/latest", "https://github.com/Falmz/smooth/releases/latest/download/smooth-update.json"]);
-        assert!(matches!(answer, Answer::Newest(r) if r.version == release::Version(9,1,0)));
+        assert_eq!(requests, ["https://api.github.com/repos/Falmz/Opal/releases/latest", "https://github.com/Falmz/Opal/releases/latest/download/smooth-update.json"]);
+        let Answer::Newest(r) = answer else { panic!("expected the fallback manifest") };
+        assert_eq!(r.version, release::Version(9, 1, 0));
+        assert_eq!(r.page, "https://github.com/Falmz/Opal/releases/tag/v9.1.0");
+        assert_eq!(r.api, "https://api.github.com/repos/Falmz/Opal/releases/assets/42");
+        assert_eq!(r.url, "https://github.com/Falmz/Opal/releases/download/v9.1.0/smooth.exe");
+        let direct = latest(|url| {
+            assert_eq!(url, "https://api.github.com/repos/Falmz/Opal/releases/latest");
+            Some(json.replace("Falmz/smooth", "Falmz/Opal"))
+        });
+        assert!(matches!(direct, Answer::Newest(current) if current == r));
+        assert!(matches!(latest(|url| url.ends_with("/latest").then(|| json.clone())), Answer::Silence));
         assert!(matches!(latest(|_| Some(json.replace("Falmz", "untrusted"))), Answer::Silence));
         assert!(matches!(latest(|_| None), Answer::Silence));
     }

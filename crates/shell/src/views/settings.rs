@@ -76,7 +76,11 @@ pub fn draw(ui: &mut Ui, p: Page) {
     if p == Page::Typing {
         typing::header(ui, &mut head, &mut a);
     }
-    ui.text(page(p).1, head, 20.0, 600, c.text);
+    if let Some((i, _)) = selected_display(ui.st).filter(|_| p == Page::Bar) {
+        ui.text(&format!("{} · {}", page(p).1, display_name(i, &ui.st.bar_displays)), head, 20.0, 600, c.text);
+    } else {
+        ui.text(page(p).1, head, 20.0, 600, c.text);
+    }
     // Measure the page by laying it out without painting.
     let h = {
         let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
@@ -200,6 +204,64 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+fn display_name(i: usize, displays: &[BarDisplay]) -> String {
+    let display = &displays[i];
+    if display.name.trim().is_empty() {
+        format!("{} {}", tr("Display"), i + 1)
+    } else if displays.iter().any(|other| other.id != display.id && other.name == display.name) {
+        format!("{} · {}", i + 1, display.name)
+    } else {
+        display.name.clone()
+    }
+}
+
+/// Keep the scope visible while the user scrolls past the monitor cards.
+fn selected_display(st: &State) -> Option<(usize, &BarDisplay)> {
+    let target = st.bar_target?;
+    st.bar_displays.iter().enumerate().find(|(_, d)| d.id == target)
+}
+
+fn display_cards(l: &mut List, selected: Option<isize>) {
+    let displays = &l.ui.st.bar_displays;
+    if displays.is_empty() {
+        return;
+    }
+    l.section(tr("Choose a display"));
+    let n = displays.len() + 1;
+    let columns = (((l.a.w + 6.) / 190.).floor().clamp(1., 3.) as usize).min(n);
+    for start in (0..n).step_by(columns) {
+        let row = l.a.cut_top(66.).inset(0., 3.);
+        if l.dry {
+            continue;
+        }
+        for (i, r) in (start..n).zip(row.columns(columns, 6.)) {
+            let (target, title, sub) = if i == 0 {
+                (None, tr("Shared").to_owned(), tr("Default settings").to_owned())
+            } else {
+                let display = &displays[i - 1];
+                let resolution = format!("{} × {}", display.width, display.height);
+                let sub = if display.primary { format!("{} · {resolution}", tr("Primary")) } else { resolution };
+                (Some(display.id), display_name(i - 1, displays), sub)
+            };
+            let active = target == selected;
+            let c = l.ui.c;
+            l.ui.p.fill(r, ROW_RADIUS, c.card);
+            let mut q = r.inset(14., 0.);
+            let mut top = q.cut_top(30.);
+            top.y += 4.;
+            if active {
+                l.ui.p.stroke(r.inset(1., 1.), ROW_RADIUS, 2., c.accent);
+                l.ui.p.icon(g::CHECK, top.cut_right(18.), 13., c.accent);
+            }
+            l.ui.text(&title, top, 13.5, 600, c.text);
+            l.ui.text(&sub, q.cut_top(20.), 12., 400, c.dim);
+            let spot = l.ui.spot(r, &title, ROW_RADIUS, Act::SelectBar(target));
+            spot.role = Role::Radio(active);
+            spot.detail = sub;
+        }
+    }
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -245,89 +307,123 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Colors => colors::editor(l),
         Page::Bar => {
+            let selected = selected_display(st).map(|(_, d)| d);
+            let target = selected.map(|d| d.id);
+            display_cards(l, target);
+            let bar = target.map_or(&cfg.bar, |id| st.bar_for(id));
+            let monitor = target.unwrap_or(l.ui.ctx.monitor);
+            let first = l.ui.out.spots.len();
+            let mut visible = true;
+            if let Some(display) = selected {
+                let id = display.id;
+                if cfg.monitor_bars.contains_key(&display.key) {
+                    l.button(tr("Separate settings"), tr("Shared changes do not affect this display."), tr("Use shared settings"), Act::ResetBar(id));
+                } else {
+                    l.button(tr("Shared settings"), tr("The first change below applies only to this display."), tr("Customise separately"), Act::SetBar(id, Rc::new(|_| {})));
+                }
+                if !display.primary {
+                    visible = display.enabled(cfg);
+                    l.switch(tr("Show the bar on this display"), "", visible, Act::ShowBar(id, !visible));
+                }
+                l.pick(tr("Size"), "", picks!(st.size_for(id), general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
+            } else {
+                l.toggle(tr("On every screen"), tr("Default for displays without separate settings"), cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+            }
             l.section(tr("Transparency"));
-            transparency(l, tr("Panel transparency"), cfg.bar.panel_opacity, Slide::PanelTransparency);
-            transparency(l, tr("Icon transparency"), cfg.bar.icon_opacity, Slide::IconTransparency);
+            transparency(l, tr("Panel transparency"), bar.panel_opacity, Slide::PanelTransparency);
+            transparency(l, tr("Icon transparency"), bar.icon_opacity, Slide::IconTransparency);
             l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-            l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
-            if cfg.bar.all_screens {
+            l.pick(tr("Place on the screen"), "", picks!(bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            if target.is_some() || cfg.bar.all_screens || st.bar_displays.len() > 1 {
                 l.pick(
                     tr("Open apps"),
                     tr("On the bar of each screen"),
-                    picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
+                    picks!(bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
                 );
             }
-            l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), bar.floating_panels, |c| c.bar.floating_panels ^= true);
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the edge of the screen to bring it back"),
-                picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
+                picks!(bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
-            match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+            match bar.hide {
+                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), bar.reserve_space, |c| c.bar.reserve_space ^= true),
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            if visible {
+                let tray = target.map_or(Act::Open(What::Quick(Quick::SharedTray)), Act::OpenBarTray);
+                l.button(tr("Tray icons"), "", tr("Choose"), tray);
+            }
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
-                let on = cfg.bar.order.contains(&i);
+                let on = bar.order.contains(&i);
                 let sub = if i == Island::BatteryHub { tr("Battery levels of wireless devices") } else { "" };
                 l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
-            if cfg.bar.order.contains(&Island::Disk) {
-                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            if bar.order.contains(&Island::Disk) {
+                l.pick(tr("On the disk island"), "", picks!(bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
-            l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+            l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             l.pick(
                 tr("Icon style"),
-                match cfg.bar.icon_style {
+                match bar.icon_style {
                     IconStyle::Original => tr("Keep the original shapes and colours"),
                     IconStyle::Smooth => tr("Embossed icons match the light or dark theme"),
                     IconStyle::Wallpaper => tr("Icon colours follow the wallpaper"),
                     IconStyle::Accent => tr("Uses the accent from Colours"),
                 },
-                picks!(cfg.bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper, tr("Accent colour") => IconStyle::Accent),
+                picks!(bar.icon_style, bar.icon_style; tr("Original") => IconStyle::Original, smooth_core::APP => IconStyle::Smooth, tr("Wallpaper") => IconStyle::Wallpaper, tr("Accent colour") => IconStyle::Accent),
             );
-            if cfg.bar.icon_style == IconStyle::Wallpaper {
-                let active = cfg.bar.wallpaper_engine && st.engine_accents.contains_key(&l.ui.ctx.monitor);
+            if bar.icon_style == IconStyle::Wallpaper {
+                let active = bar.wallpaper_engine && st.engine_accents.contains_key(&monitor);
                 let source = if active { tr("Colour from the Wallpaper Engine preview") } else { tr("Using the Windows wallpaper") };
                 let from = l.ui.out.spots.len();
-                l.toggle(tr("Use Wallpaper Engine"), source, cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
+                l.toggle(tr("Use Wallpaper Engine"), source, bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
                 // Expose the detected source to screen readers as well as the switch state.
                 if let Some(spot) = l.ui.out.spots.get_mut(from) {
                     spot.detail = source.into();
                 }
             }
-            if !st.tasks.is_empty() {
+            let preview = target.and_then(|id| st.local_tasks.get(&id)).map_or(&st.tasks, |local| &local.tasks);
+            if !preview.is_empty() {
                 if let Some(q) = l.row(tr("Icon preview"), "", 260.0).filter(|r| l.ui.p.sees(*r)) {
-                    let monitor = l.ui.ctx.monitor;
-                    let tasks = st.tasks_on(monitor);
+                    let local = target.map(|id| st.tasks_on(id));
+                    let tasks = local.as_ref().unwrap_or(preview);
                     let ids = &tasks[..tasks.len().min(6)];
-                    let size = cfg.bar.icon_size;
+                    let size = bar.icon_size;
                     for (n, task) in ids.iter().enumerate() {
                         let x = q.right() - (ids.len() - n) as f32 * super::bar::SLOT;
-                        let icon = crate::bar_icons::app_icon(st, monitor, &task.id, &st.app_name(&task.id));
+                        let icon = crate::bar_icons::preview_icon(st, monitor, &task.id, &st.app_name(&task.id), bar);
                         draw_sprite(l.ui.p, &l.ui.c, &icon, rect(x, q.y, super::bar::SLOT, q.h).center(size, size));
                     }
                 }
             }
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
-                let size = cfg.bar.icon_size;
+                let size = bar.icon_size;
                 let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
                 let range = Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN;
                 l.ui.slider(slider, (size - Bar::ICON_SIZE_MIN) / range, None, tr("App icon size"), Slide::IconSize);
                 let color = l.ui.c.text;
                 l.ui.right(&format!("{} {}", size as u32, tr("px")), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
-            l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
-            l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
-            for id in &cfg.bar.hidden_apps {
+            l.toggle(tr("Magnify icons"), "", bar.magnify, |c| c.bar.magnify ^= true);
+            l.toggle(tr("Show names while pointing"), "", bar.labels, |c| c.bar.labels ^= true);
+            for id in &bar.hidden_apps {
                 let k = id.clone();
                 l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
+            }
+            // Scope existing buttons, switches and segments to the selected display.
+            // Sliders follow bar_target throughout their drag in the input handler.
+            if let Some(id) = target {
+                for spot in &mut l.ui.out.spots[first..] {
+                    if let Act::Set(change) = &spot.act {
+                        spot.act = Act::SetBar(id, change.clone());
+                    }
+                }
             }
         }
         Page::Home => {
@@ -516,7 +612,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("Opal gets updates from Falmz/smooth on GitHub. You can turn off update checks or automatic installation under About. Weather from Open-Meteo, calendars you add and public GitHub activity are optional. Web searches open in your browser."));
+            l.note(tr("Opal gets updates from Falmz/Opal on GitHub. You can turn off update checks or automatic installation under About. Weather from Open-Meteo, calendars you add and public GitHub activity are optional. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -533,7 +629,7 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Checks Falmz/smooth on GitHub every 6 hours"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.toggle(tr("Look for new versions"), tr("Checks Falmz/Opal on GitHub every 6 hours"), cfg.general.updates, |c| c.general.updates ^= true);
             if cfg.general.updates {
                 l.toggle(tr("Install automatically"), tr("Opal restarts to install updates when the PC is idle"), cfg.general.auto_install, |c| c.general.auto_install ^= true);
             }

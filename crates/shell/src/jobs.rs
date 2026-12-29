@@ -77,7 +77,7 @@ pub enum Msg {
     },
     Wallpapers(Vec<String>),
     Engine(u64, Box<crate::wallpaper_engine::Sampler>, crate::wallpaper_engine::Accents),
-    ChosenIcon(String, String),
+    ChosenIcon(String, String, Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -534,11 +534,11 @@ fn sample_wallpapers(request: u64, screens: &[os::util::Monitor], glass: bool, i
 }
 
 /// Let the user choose a picture for an app.
-pub fn choose_icon(link: &Link, id: String) {
+pub fn choose_icon(link: &Link, id: String, profile: Option<String>) {
     let link = link.clone();
     thread("icon", move || {
         if let Some(p) = crate::pick::file() {
-            link.send(Msg::ChosenIcon(id, p));
+            link.send(Msg::ChosenIcon(id, p, profile));
         }
     });
 }

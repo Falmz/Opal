@@ -229,6 +229,58 @@ pub fn monitors() -> Vec<Monitor> {
     v.sort_by_key(|m| (!m.primary, m.x, m.y));
     v
 }
+
+/// Resolve once per display change. Windows may reassign DISPLAY numbers, primary
+/// status and coordinates. Use the same physical interfaces as Wallpaper Engine.
+pub fn monitor_identity(m: &Monitor) -> (String, String) {
+    let mut paths = crate::wallpaper::device_ids(&m.name);
+    // Cloned outputs share a single desktop and a single bar.
+    for path in &mut paths {
+        path.make_ascii_lowercase();
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    let model = paths.first().and_then(|path| monitor_model(path)).unwrap_or_default();
+    let key = monitor_key(&m.name, &paths);
+    (key, model)
+}
+
+fn monitor_key(adapter: &str, paths: &[String]) -> String {
+    // A virtual or remote display may not expose a physical interface. Keep its
+    // profile separate from physical screens without storing device paths.
+    let identity = if paths.is_empty() { adapter.to_ascii_lowercase() } else { paths.join("\0") };
+    let hash = sha256(identity.as_bytes());
+    if hash.is_empty() {
+        format!("display-{adapter}")
+    } else {
+        format!("monitor-{hash}")
+    }
+}
+
+fn monitor_model(path: &str) -> Option<String> {
+    use windows::Win32::Devices::Display::*;
+    unsafe {
+        let (mut n, mut k) = (0, 0);
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n, &mut k).ok().ok()?;
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); k as usize];
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n, paths.as_mut_ptr(), &mut k, modes.as_mut_ptr(), None).ok().ok()?;
+        for active in paths.iter().take(n as usize) {
+            let header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                adapterId: active.targetInfo.adapterId,
+                id: active.targetInfo.id,
+            };
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME { header, ..Default::default() };
+            if DisplayConfigGetDeviceInfo(&mut target.header) == 0 && text(&target.monitorDevicePath).eq_ignore_ascii_case(path) {
+                return Some(text(&target.monitorFriendlyDeviceName).trim().to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn cursor() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe {
@@ -379,6 +431,19 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monitor_profiles_follow_interfaces_across_display_renumbering() {
+        use super::monitor_key;
+        let one = ["monitor-interface-a".to_owned()];
+        let two = ["monitor-interface-b".to_owned()];
+        let key = monitor_key("DISPLAY1", &one);
+        assert_eq!(key, monitor_key("DISPLAY2", &one));
+        assert_ne!(key, monitor_key("DISPLAY1", &two));
+        assert_ne!(key, monitor_key("DISPLAY1", &[]));
+        assert_ne!(monitor_key("DISPLAY1", &[]), monitor_key("DISPLAY2", &[]));
+        assert!(!key.contains(&one[0]));
+    }
+
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

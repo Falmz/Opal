@@ -28,7 +28,7 @@ fn tray_label(st: &State, i: usize) -> String {
 }
 
 pub(super) fn toggle_pin(key: String) -> Act {
-    Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
+    Act::ToggleTrayPin(key)
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect, opacity: f32) {
@@ -62,7 +62,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Capture => PAD * 2.0 + 48.0 + TOOL_ROW * 3.0 + TOOL_GAP * 2.0,
         Quick::Wifi | Quick::Bluetooth => 440.0,
-        Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
+        Quick::Tray | Quick::SharedTray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
@@ -74,7 +74,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     match q {
         Quick::Main => main(ui, a),
         Quick::Capture => capture(ui, a),
-        Quick::Tray => {
+        Quick::Tray | Quick::SharedTray => {
             let mut a = a;
             head(ui, &mut a, tr("Show on the bar"), None);
             let n = tray(ui.st).len();
@@ -424,14 +424,17 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     match q {
-        Quick::Tray => {
+        Quick::Tray | Quick::SharedTray => {
             for i in tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
                 let key = st.tray[i].pin_key.clone();
                 let label = tray_label(st, i);
-                let on = st.cfg.bar.tray_pins.contains(&key);
+                let shared = q == Quick::SharedTray;
+                let bar = if shared { &st.cfg.bar } else { st.bar_for(ui.ctx.monitor) };
+                let on = bar.tray_pins.contains(&key);
+                let act = if shared { Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key))) } else { toggle_pin(key) };
                 ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
+                ui.toggle(r, 12.0, 13.0, on, &label, act);
                 let mut row = r.inset(12.0, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(10.0);

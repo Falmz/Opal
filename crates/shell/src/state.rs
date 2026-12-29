@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Bar, Config, Island, Size};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -52,6 +52,7 @@ pub enum Quick {
     Main,
     Capture,
     Tray,
+    SharedTray,
     Wifi,
     Bluetooth,
     Sound,
@@ -267,6 +268,12 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    SelectBar(Option<isize>),
+    SetBar(isize, Change),
+    ResetBar(isize),
+    ShowBar(isize, bool),
+    OpenBarTray(isize),
+    ToggleTrayPin(String),
     SelectColor(&'static str),
     ResetColor,
     ResetPalette,
@@ -394,8 +401,43 @@ pub enum Pill {
     Idle,
 }
 
+/// Runtime handles are only used while a monitor is attached. The saved key
+/// identifies its Windows interface independently of the desktop layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarDisplay {
+    pub id: isize,
+    pub key: String,
+    pub name: String,
+    pub primary: bool,
+    pub width: i32,
+    pub height: i32,
+}
+impl BarDisplay {
+    pub fn connected(monitors: &[os::util::Monitor]) -> Vec<Self> {
+        monitors
+            .iter()
+            .map(|m| {
+                let (key, name) = os::util::monitor_identity(m);
+                Self { id: m.id, key, name, primary: m.primary, width: m.w, height: m.h }
+            })
+            .collect()
+    }
+    pub fn enabled(&self, cfg: &Config) -> bool {
+        self.primary || cfg.monitor_bars.get(&self.key).map_or(cfg.bar.all_screens, |p| p.enabled)
+    }
+}
+
+#[derive(Default)]
+pub struct LocalTasks {
+    pub order: Vec<String>,
+    pub tasks: Vec<Task>,
+}
+
 pub struct State {
     pub cfg: Config,
+    pub bar_displays: Vec<BarDisplay>,
+    pub bar_target: Option<isize>,
+    pub local_tasks: HashMap<isize, LocalTasks>,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     pub color_key: &'static str,
@@ -502,6 +544,9 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            bar_displays: vec![],
+            bar_target: None,
+            local_tasks: HashMap::new(),
             pal: Palette::new(true, accent, cfg.look.tint),
             color_key: "accent",
             cfg,
@@ -688,20 +733,52 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
+    pub fn display(&self, id: isize) -> Option<&BarDisplay> {
+        self.bar_displays.iter().find(|d| d.id == id)
+    }
+    pub fn profile_key(&self, id: isize) -> Option<&str> {
+        self.display(id).map(|d| d.key.as_str()).filter(|key| self.cfg.monitor_bars.contains_key(*key))
+    }
+    pub fn bar_for(&self, id: isize) -> &Bar {
+        self.display(id).and_then(|d| self.cfg.monitor_bars.get(&d.key)).map_or(&self.cfg.bar, |p| &p.bar)
+    }
+    pub fn size_for(&self, id: isize) -> Size {
+        self.display(id).and_then(|d| self.cfg.monitor_bars.get(&d.key)).map_or(self.cfg.general.size, |p| p.size)
+    }
+    pub fn uses_island(&self, i: Island) -> bool {
+        if self.bar_displays.is_empty() {
+            return self.cfg.bar.order.contains(&i);
+        }
+        self.bar_displays.iter().any(|d| d.enabled(&self.cfg) && self.bar_for(d.id).order.contains(&i))
+    }
+    pub fn pins_for(&self, id: isize) -> &[String] {
+        self.bar_for(id).pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    pub fn arrange_local(&mut self, pairs: &[(isize, String)]) {
+        self.local_tasks.retain(|id, _| self.bar_displays.iter().any(|d| d.id == *id && self.cfg.monitor_bars.contains_key(&d.key)));
+        for d in &self.bar_displays {
+            let Some(p) = self.cfg.monitor_bars.get(&d.key) else { continue };
+            let pins = p.bar.pins.as_deref().unwrap_or(&self.taskbar_pins);
+            let local = self.local_tasks.entry(d.id).or_default();
+            local.tasks = smooth_core::tasks::arrange(&mut local.order, pins, pairs, &p.bar.hidden_apps);
+        }
+    }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
-        let b = &self.cfg.bar;
-        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+        let b = self.bar_for(monitor);
+        let multiple = if self.bar_displays.is_empty() { b.all_screens } else { self.bar_displays.iter().filter(|d| d.enabled(&self.cfg)).nth(1).is_some() };
+        multiple && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+        let tasks = self.local_tasks.get(&monitor).map_or(&self.tasks, |l| &l.tasks);
         if !self.own_only(monitor) {
-            return self.tasks.clone();
+            return tasks.clone();
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        smooth_core::tasks::only(tasks, monitor == self.main || self.profile_key(monitor).is_some(), |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -826,6 +903,28 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+        let display = |id, primary| BarDisplay { id, key: format!("monitor-{id}"), name: "Display".into(), primary, width: 1920, height: 1080 };
+        st.bar_displays = vec![display(1, true), display(2, false)];
+        let p = st.cfg.profile("monitor-2");
+        p.enabled = true;
+        p.bar.pins = Some(vec!["second".into()]);
+        p.bar.hidden_apps = vec!["b".into()];
+        p.size = Size::Small;
+        let pairs = [(10, "a".into()), (11, "a".into()), (12, "b".into())];
+        st.arrange_local(&pairs);
+        assert_eq!(shown(&st, 1), "pin0 a1 b1");
+        assert_eq!(shown(&st, 2), "second0 a1");
+        assert_eq!(st.size_for(2), Size::Small);
+        assert_eq!(st.size_for(1), Size::Normal);
+        st.cfg.profile("monitor-2").bar.apps_on = AppsOn::Everywhere;
+        assert_eq!(shown(&st, 2), "second0 a2");
+        st.cfg.profile("monitor-2").enabled = false;
+        assert_eq!(shown(&st, 1), "pin0 a2 b1");
+        st.cfg.monitor_bars.remove("monitor-2");
+        st.arrange_local(&pairs);
+        assert_eq!(st.tasks_on(2), st.tasks_on(1));
+        assert!(st.local_tasks.is_empty());
+        assert_eq!(st.size_for(2), Size::Normal);
     }
     #[test]
     fn a_holiday_lasts_all_day() {

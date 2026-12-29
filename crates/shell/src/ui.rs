@@ -398,9 +398,9 @@ impl<'a, 'p> Ui<'a, 'p> {
 
 /// An island may grow into a panel using the very same piece of glass.
 /// The panel needs its usual background while it is open.
-pub fn panel_opacity(st: &State, what: &What) -> f32 {
+pub fn panel_opacity(st: &State, what: &What, monitor: isize) -> f32 {
     match what {
-        What::Island(_) => st.cfg.bar.panel_opacity,
+        What::Island(_) => st.bar_for(monitor).panel_opacity,
         _ => 1.0,
     }
 }
@@ -470,11 +470,11 @@ fn background_transparency_is_limited_to_resting_islands() {
         st.cfg.bar.panel_opacity = opacity;
         st.cfg.bar.icon_opacity = 1.0 - opacity;
         for &i in Island::ALL {
-            assert_eq!(panel_opacity(&st, &What::Island(i)), opacity);
-            assert_eq!(panel_opacity(&st, &What::Widget(i)), 1.0);
+            assert_eq!(panel_opacity(&st, &What::Island(i), 0), opacity);
+            assert_eq!(panel_opacity(&st, &What::Widget(i), 0), 1.0);
         }
         for panel in [What::Start, What::Home, What::Quick(Quick::Tray), What::Menu(Menu::Bar), What::Switcher, What::Settings(Page::Bar)] {
-            assert_eq!(panel_opacity(&st, &panel), 1.0);
+            assert_eq!(panel_opacity(&st, &panel, 0), 1.0);
         }
     }
 }

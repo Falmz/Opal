@@ -1,23 +1,23 @@
 <p align="center"><a href="README.md" lang="ru">Русский</a> · <strong>English</strong></p>
 
-<p align="center"><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4"><img src="docs/images/banner.webp" width="100%" alt="The Opal taskbar over three wallpapers, with music, a notification and volume in the centre"></a></p>
+<p align="center"><a href="https://raw.githubusercontent.com/Falmz/Opal/main/docs/images/opal.mp4"><img src="docs/images/banner.webp" width="100%" alt="The Opal taskbar over three wallpapers, with music, a notification and volume in the centre"></a></p>
 
 <h1 align="center">Opal</h1>
 
 <p align="center">A floating taskbar for Windows 11 that shows battery levels for your wireless devices.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/Falmz/smooth/releases/latest/download/Opal.exe">Download Opal.exe for Windows 11 x64</a></strong> ·
-  <a href="https://github.com/Falmz/smooth/releases/latest">Latest release and ZIP</a> ·
+  <strong><a href="https://github.com/Falmz/Opal/releases/latest/download/Opal.exe">Download Opal.exe for Windows 11 x64</a></strong> ·
+  <a href="https://github.com/Falmz/Opal/releases/latest">Latest release and ZIP</a> ·
   <a href="CHANGELOG.md">Release notes</a>
-  <br><a href="https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4">Download the Opal demo</a> (MP4, 10 MB, 30 seconds, silent)
+  <br><a href="https://raw.githubusercontent.com/Falmz/Opal/main/docs/images/opal.mp4">Download the Opal demo</a> (MP4, 10 MB, 30 seconds, silent)
 </p>
 
 Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/ed292953dd4254bf6f9b9908586c2084516f6d41) readings next to your open apps. Everything runs from one EXE. Match the bar, menus and icons to your wallpaper or choose your own colours.
 
 > **Opal** is the new name for Smooth + BatteryHub. In Smooth 0.7.2, use **Settings → About → Look for a new one → See what is new → Update now**. The update keeps the existing filename. For a fresh install, download only `Opal.exe`.
 
-[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Screen tools](#screen-tools) · [Image editor](#image-editor) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
+[Getting started](#getting-started) · [BatteryHub](#batteryhub) · [Screen tools](#screen-tools) · [Image editor](#image-editor) · [Opal Typing](#opal-typing) · [Colours and icons](#colours-and-icons) · [Monitors](#monitors) · [Updates](#updates) · [Shortcuts](#shortcuts) · [Build](#build)
 
 ## Getting started
 
@@ -117,18 +117,28 @@ The module and learning are off by default. When learning is on, undoing the sam
 
 For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. This switch works independently of the interface palette. Opal uses the project’s local preview, so the tint changes when you switch wallpapers and stays steady during animation. If the preview is unavailable, Opal uses the Windows wallpaper. Windows shortcuts keep their original icons.
 
-**Transparency.** There are two sliders at the top of **Settings → Bar**. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible.
+**Transparency.** Open **Settings → Bar → Transparency** to find both sliders. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible.
+
+<a name="monitors"></a>
+
+## A different bar on each monitor
+
+Starting in 0.7.13, open **Settings → Bar** to customise each monitor. For example, keep the bar at the bottom of your main display, move it to the top of the second display and choose **Open apps → Only its own** there.
+
+1. Choose **Shared** to set defaults for displays without separate settings. **On every screen** applies to those displays. The bar stays enabled on the primary display.
+2. Choose a display card and click **Customise separately**. You can also start by changing any setting below the cards. That display gets its own size, position, panel and icon transparency, widgets and pinned shortcuts.
+3. To disable the bar on a secondary display, turn off **Show the bar on this display**. To reset the selected display, click **Use shared settings**.
 
 ## Updates
 
 Go to **Settings → About** and click **Look for a new one** or **Look again**. If an update is available, choose **See what is new → Update now**.
 
-By default, Opal checks [stable releases of Falmz/smooth](https://github.com/Falmz/smooth/releases) shortly after launch and every six hours. It verifies the file size, SHA-256 and version before replacing the EXE. Opal restarts when the PC is idle. If the new version fails to start, Opal restores the previous one.
+By default, Opal checks [stable releases of Falmz/Opal](https://github.com/Falmz/Opal/releases) shortly after launch and every six hours. It verifies the file size, SHA-256 and version before replacing the EXE. Opal restarts when the PC is idle. If the new version fails to start, Opal restores the previous one.
 
 - To receive notifications and install updates yourself, turn off **Install automatically**.
 - To disable background checks, turn off **Look for new versions**.
 
-**If the update fails**, including when version 0.6.0 can’t reach GitHub, compare the version in **About** with the [latest release](https://github.com/Falmz/smooth/releases/latest). If a newer version is available, [download the EXE](https://github.com/Falmz/smooth/releases/latest/download/Opal.exe). Right-click the bar, choose **Quit**, replace the old EXE with the new one using the same filename, then start it.
+**If the update fails**, including when version 0.6.0 can’t reach GitHub, compare the version in **About** with the [latest release](https://github.com/Falmz/Opal/releases/latest). If a newer version is available, [download the EXE](https://github.com/Falmz/Opal/releases/latest/download/Opal.exe). Right-click the bar, choose **Quit**, replace the old EXE with the new one using the same filename, then start it.
 
 ## What it does
 
@@ -138,7 +148,7 @@ Opal replaces the Windows 11 taskbar, Start menu, window switcher and quick sett
 
 Under **Settings → Bar** you can change how the bar behaves.
 
-- Turn off **On every screen** to use only the main display. With several bars, **Open apps** lets you show all open apps or just the ones with a window on that screen.
+- Under **Open apps**, choose which windows to show [on each display](#monitors).
 - Turn on **Floating panels** to open menus above or below the bar without shifting its icons.
 - Open **Tray icons** or choose **Pin icons** in quick settings. Pinned icons appear as a group while their apps are running. Drag the group to move it. When space runs out, click the count to see the rest.
 

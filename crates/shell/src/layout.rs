@@ -16,7 +16,8 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let bar = st.bar_for(ctx.monitor);
+    let order = &bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -49,7 +50,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         };
         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
     }
-    let bottom = st.cfg.bar.edge == Edge::Bottom;
+    let bottom = bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
@@ -66,12 +67,13 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
-    let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
+    let bar = st.bar_for(ctx.monitor);
+    let gap = if bar.magnify { 16.0 } else { 10.0 };
     let inset = MARGIN + bar::pill_height(st) + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
-    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
+    let y = if bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
     rect(x, y, w, h)
 }
 
@@ -79,12 +81,12 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
     let bottom = ctx.h - MARGIN - bar::PILL_H;
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap };
+    let y = if st.bar_for(ctx.monitor).edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
-    let bottom = st.cfg.bar.edge == Edge::Bottom;
+    let bottom = st.bar_for(ctx.monitor).edge == Edge::Bottom;
     if if bottom { y > ctx.h - STRIP } else { y < STRIP } {
         return above(st, ctx, rect(x, if bottom { ctx.h - STRIP } else { STRIP }, 0.0, 0.0), s, 4.0);
     }
@@ -106,6 +108,44 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn two_screens_keep_their_own_islands_edges_and_popovers() {
+        use crate::state::{BarDisplay, What};
+        use crate::{overlay::grows_from, ui::panel_opacity};
+        use smooth_core::config::Size;
+        let sh = shared();
+        let (mut main, mut st) = screen(1920., 1080.);
+        st.cfg.bar.edge = Edge::Bottom;
+        st.cfg.bar.magnify = false;
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.panel_opacity = 1.0;
+        st.bar_displays.push(BarDisplay { id: 123, key: "test".into(), name: "Test".into(), width: 1920, height: 1080, primary: false });
+        let p = st.cfg.profile("test");
+        p.size = Size::Large;
+        p.bar.edge = Edge::Top;
+        p.bar.magnify = true;
+        p.bar.floating_panels = true;
+        p.bar.panel_opacity = 0.3;
+        p.bar.order.retain(|i| *i != Island::BatteryHub);
+        let mut other = Ctx { monitor: 123, ..main };
+        let a = islands(&st, &sh, &mut main, None);
+        let b = islands(&st, &sh, &mut other, None);
+        assert!(a.iter().any(|i| i.0 == Island::BatteryHub));
+        assert!(!b.iter().any(|i| i.0 == Island::BatteryHub));
+        assert_eq!(st.size_for(other.monitor), Size::Large);
+        let pill = |row: &[(Island, Rect)]| row.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        let (a, b) = (pill(&a), pill(&b));
+        assert_eq!(a.bottom(), main.h - MARGIN);
+        assert_eq!(b.y, MARGIN);
+        assert_eq!(popover(&st, main, a, (350., 200.)).bottom(), a.y - 10.);
+        assert_eq!(popover(&st, other, b, (350., 200.)).y, b.bottom() + 16.);
+        assert_eq!(grows_from(&st, &What::Home, main.monitor), Some(Island::Pill));
+        assert_eq!(grows_from(&st, &What::Home, other.monitor), None);
+        assert_eq!(panel_opacity(&st, &What::Island(Island::Pill), main.monitor), 1.);
+        assert_eq!(panel_opacity(&st, &What::Island(Island::Pill), other.monitor), 0.3);
+        assert_eq!(panel_opacity(&st, &What::Home, other.monitor), 1.);
+    }
+
     #[test]
     fn battery_island_adapts_to_screen_width_and_can_be_disabled() {
         use batteryhub::DeviceStatus;

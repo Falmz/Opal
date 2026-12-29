@@ -1,6 +1,6 @@
 # Opal · Film and banner
 
-[Download the 30-second Opal film (MP4, 10 MB)](https://raw.githubusercontent.com/Falmz/smooth/main/docs/images/opal.mp4) or [view the looping banner](../docs/images/banner.webp). Both previews are silent.
+[Download the 30-second Opal film (MP4, 10 MB)](https://raw.githubusercontent.com/Falmz/Opal/main/docs/images/opal.mp4) or [view the looping banner](../docs/images/banner.webp). Both previews are silent.
 
 Opal paints its own views with `Opal.exe --render layers`. The scene renderer in `src/stage.py` places them on glass.
 

@@ -9,8 +9,11 @@ use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
-    let source = st.cfg.bar.icons.get(id).map_or(id, String::as_str);
-    let tone = match st.cfg.bar.icon_style {
+    preview_icon(st, monitor, id, name, st.bar_for(monitor))
+}
+pub fn preview_icon(st: &State, monitor: isize, id: &str, name: &str, bar: &smooth_core::config::Bar) -> Drawn {
+    let source = bar.icons.get(id).map_or(id, String::as_str);
+    let tone = match bar.icon_style {
         IconStyle::Original => None,
         IconStyle::Smooth => Some(Tone { dark: st.pal.dark, hue: None }),
         IconStyle::Accent => {
@@ -19,7 +22,7 @@ pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
             Some(Tone { dark: st.pal.dark, hue: Some(if st.pal.dark { smooth_core::color::readable(ink) } else { ink }) })
         }
         IconStyle::Wallpaper => {
-            let engine = st.cfg.bar.wallpaper_engine.then(|| st.engine_accents.get(&monitor)).flatten();
+            let engine = bar.wallpaper_engine.then(|| st.engine_accents.get(&monitor)).flatten();
             let hue = engine.or_else(|| st.icon_accents.get(&monitor)).copied().unwrap_or(Some(st.accent));
             Some(Tone { dark: st.pal.dark, hue })
         }
@@ -30,9 +33,9 @@ pub fn app_icon(st: &State, monitor: isize, id: &str, name: &str) -> Drawn {
                 None => bitmap,
                 Some(tone) => st.bar_icons.get(&bitmap, tone),
             },
-            st.cfg.bar.icon_opacity,
+            bar.icon_opacity,
         ),
-        None => Drawn::Letter(name.to_owned(), tone.map(|t| t.ramp()[1]), st.cfg.bar.icon_opacity),
+        None => Drawn::Letter(name.to_owned(), tone.map(|t| t.ramp()[1]), bar.icon_opacity),
     }
 }
 

@@ -150,6 +150,9 @@ pub struct Config {
     pub general: General,
     pub look: Look,
     pub bar: Bar,
+    /// Only displays that opted out of the shared bar have an entry.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitor_bars: BTreeMap<String, MonitorBar>,
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
@@ -235,7 +238,27 @@ pub struct Bar {
     pub tray_pins: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorBar {
+    pub bar: Bar,
+    pub size: Size,
+    pub enabled: bool,
+}
+
 impl Bar {
+    fn repair(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.order.retain(|i| seen.insert(*i));
+        for (must, at) in [(Island::Pill, self.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+            if !self.order.contains(&must) {
+                self.order.insert(at.min(self.order.len()), must);
+            }
+        }
+        for opacity in [&mut self.panel_opacity, &mut self.icon_opacity] {
+            *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        }
+        self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -459,8 +482,30 @@ impl Ai {
     }
 }
 impl Config {
+    pub fn bars(&self) -> impl Iterator<Item = &Bar> {
+        std::iter::once(&self.bar).chain(self.monitor_bars.values().map(|m| &m.bar))
+    }
     pub fn needs_engine(&self) -> bool {
-        self.look.wallpaper_engine || (self.bar.icon_style == IconStyle::Wallpaper && self.bar.wallpaper_engine)
+        self.look.wallpaper_engine || self.bars().any(|b| b.icon_style == IconStyle::Wallpaper && b.wallpaper_engine)
+    }
+    pub fn profile(&mut self, key: &str) -> &mut MonitorBar {
+        self.monitor_bars.entry(key.to_owned()).or_insert_with(|| {
+            let mut bar = self.bar.clone();
+            // The Start menu and the default for newly connected displays stay global.
+            bar.start_pins = None;
+            bar.all_screens = true;
+            MonitorBar { bar, size: self.general.size, enabled: self.bar.all_screens }
+        })
+    }
+    /// Reuse the bar controls for a single screen. Only the bar and its scale
+    /// can flow back out of the editing context.
+    pub fn edit_profile(&mut self, key: &str, f: impl FnOnce(&mut Config)) {
+        let p = self.profile(key);
+        let mut scope = Config { bar: std::mem::take(&mut p.bar), ..Default::default() };
+        scope.general.size = p.size;
+        f(&mut scope);
+        p.bar = scope.bar;
+        p.size = scope.general.size;
     }
 
     /// Keep the original's order readable by versions that don't know the BatteryHub island.
@@ -509,6 +554,7 @@ impl Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
+            monitor_bars: section(&t, "monitor_bars"),
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
@@ -523,19 +569,13 @@ impl Config {
         c
     }
     pub fn repair(&mut self) {
-        let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) {
-                self.bar.order.insert(at.min(self.bar.order.len()), must);
-            }
+        self.bar.repair();
+        for profile in self.monitor_bars.values_mut() {
+            profile.bar.repair();
+            profile.bar.start_pins = None;
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        for opacity in [&mut self.bar.panel_opacity, &mut self.bar.icon_opacity] {
-            *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
-        }
         self.look.colors.retain(|key, value| Palette::KEYS.contains(&key.as_str()) && Color::parse_rgba(value).is_some());
-        self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -602,6 +642,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn monitor_profiles_inherit_once_round_trip_and_reset() {
+        let mut c = Config::parse("[bar]\nall_screens=false\nicon_size=19");
+        assert!(c.monitor_bars.is_empty());
+        c.bar.start_pins = Some(vec!["global".into()]);
+        c.edit_profile("second", |s| {
+            s.general.size = Size::Large;
+            s.bar.edge = Edge::Top;
+            s.bar.panel_opacity = 0.45;
+            s.bar.icon_style = IconStyle::Wallpaper;
+            s.bar.order.clear();
+            s.bar.pins = Some(vec!["local".into()]);
+        });
+        c.bar.icon_size = 25.;
+        c.profile("other").bar.icon_size = 90.;
+        c.repair();
+        let restored = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(c, restored);
+        let p = &restored.monitor_bars["second"];
+        assert!(!p.enabled);
+        assert_eq!(p.size, Size::Large);
+        assert!(p.bar.start_pins.is_none());
+        assert_eq!(p.bar.icon_size, 19.);
+        assert_eq!(p.bar.order.len(), 3);
+        assert_eq!(p.bar.edge, Edge::Top);
+        assert_eq!(restored.bar.edge, Edge::Bottom);
+        assert_eq!(restored.bar.panel_opacity, 1.);
+        assert_eq!(restored.monitor_bars["other"].bar.icon_size, Bar::ICON_SIZE_MAX);
+        assert!(restored.needs_engine());
+        c.monitor_bars.remove("second");
+        assert_eq!(c.profile("second").bar.icon_size, 25.);
+    }
     #[test]
     fn bar_icon_styles_preserve_existing_profiles_and_custom_icons() {
         let old = "[bar]\nicon_size = 24.0\nicons = { app = 'custom.png' }\n";

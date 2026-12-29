@@ -271,7 +271,9 @@ impl App {
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => {
+                hit.and_then(|(win, _, _)| self.index(win)).and_then(|n| self.st.tasks_on(self.screens[n].m.id).into_iter().find(|t| t.id == *id && !t.windows.is_empty())).map(|t| t.id)
+            }
             _ => None,
         };
         if self.soft {
@@ -312,7 +314,7 @@ impl App {
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
+            if self.st.tasks_on(mon).iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
                     self.open_soft(What::Windows(id.clone()), mon, r);
                 }
@@ -453,7 +455,7 @@ impl App {
                         self.act(act, at);
                     }
                     Button::Middle => match spot.act {
-                        Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
+                        Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.bar_for(monitor).middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
                         _ => {}
@@ -544,8 +546,8 @@ impl App {
             Slide::TypingDelay => self.set(|c| c.typing.delay_ms = (5.0 + 495.0 * v).round() as u16),
             Slide::TypingOpacity => self.set(|c| c.typing.opacity = (30.0 + 70.0 * v).round() as u8),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
-            Slide::PanelTransparency => self.set(|c| c.bar.panel_opacity = (100.0 - (100.0 * v).round()) / 100.0),
-            Slide::IconTransparency => self.set(|c| c.bar.icon_opacity = (100.0 - (100.0 * v).round()) / 100.0),
+            Slide::PanelTransparency => self.set_bar(self.st.bar_target, |c| c.bar.panel_opacity = (100.0 - (100.0 * v).round()) / 100.0),
+            Slide::IconTransparency => self.set_bar(self.st.bar_target, |c| c.bar.icon_opacity = (100.0 - (100.0 * v).round()) / 100.0),
             Slide::Channel(channel) => {
                 self.set_field(None);
                 let mut color = self.st.selected_color();
@@ -555,7 +557,7 @@ impl App {
                     self.apply_color(color);
                 }
             }
-            Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::IconSize => self.set_bar(self.st.bar_target, |c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -579,9 +581,11 @@ impl App {
         let Some(from) = centres.iter().position(|c| c.0 == id) else { return };
         let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, x);
         if to != from {
-            let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
-            if let (Some(a), Some(b)) = (place(&self.st, &id), place(&self.st, &centres[to].0)) {
-                move_item(&mut self.st.order, a, b);
+            let monitor = self.screens[n].m.id;
+            let order = self.st.local_tasks.get_mut(&monitor).map_or(&mut self.st.order, |l| &mut l.order);
+            let place = |k: &str| order.iter().position(|o| o == k);
+            if let (Some(a), Some(b)) = (place(&id), place(&centres[to].0)) {
+                move_item(order, a, b);
                 self.windows();
             }
         }
@@ -589,22 +593,25 @@ impl App {
     fn drop_app(&mut self, n: usize, _id: &str) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
         self.dirty |= topic::APPS;
-        let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
-        if pins != self.st.pins() {
-            self.set(|c| c.bar.pins = Some(pins));
+        let monitor = self.screens[n].m.id;
+        let order = self.st.local_tasks.get(&monitor).map_or(&self.st.order, |l| &l.order);
+        let pins: Vec<String> = order.iter().filter(|o| self.st.pins_for(monitor).contains(o)).cloned().collect();
+        if pins != self.st.pins_for(monitor) {
+            self.edit_bar(monitor, |c| c.bar.pins = Some(pins));
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
-        self.shown.held = Some((i, x));
+        let monitor = self.screens[n].m.id;
+        self.shown.held = Some((i, x, monitor));
         self.dirty |= topic::VIEW;
         // The first island to the right of the pointer comes after it.
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
+        let mut order = self.st.bar_for(monitor).order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+        if order != self.st.bar_for(monitor).order {
+            self.edit_bar(monitor, |c| c.bar.order = order);
         }
     }
 
@@ -834,7 +841,7 @@ impl App {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
+        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what, p.monitor).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {

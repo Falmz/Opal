@@ -230,8 +230,9 @@ process means nothing. An app counts as gone when its entry is, and only then do
 ## Updating
 
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Opal looks 40 seconds after it starts and every six hours, and tells about each
-version once. The fork checks the public Falmz/smooth API first, then the release's `smooth-update.json` if the API is unavailable.
-Both paths require the same repository, canonical tag, stable release flags, download URL, size and digest.
+version once. The fork checks the public Falmz/Opal API first, then the release's `smooth-update.json` if the API is unavailable.
+The manifest retains the former repository name in its three URLs for clients through 0.7.12. Opal checks those paths and rebuilds the URLs under Falmz/Opal before use.
+The API must return the current repository name. Both paths check the canonical tag, stable release flags, asset ID, download URL, size and digest.
 Background checks and automatic installation are separately configurable under Settings → About.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `Opal.exe` (or the legacy `smooth.exe`) in this repository with a
