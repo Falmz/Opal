@@ -1,5 +1,6 @@
 //! Replace text in image coordinates. Only the patch under the edited lines
 //! and any displaced words enters the document's undo stack.
+mod inline;
 use super::{
     restore::{self, Ink},
     selection::Selection,
@@ -26,6 +27,7 @@ pub(super) enum Style {
 }
 struct Line {
     old: String,
+    word_offsets: Vec<usize>,
     original: Vec<Ink>,
     suffix: Vec<Ink>,
     face: Typeface,
@@ -42,7 +44,7 @@ struct Line {
 pub(super) struct Edit {
     pub value: String,
     pub original: String,
-    pub native: bool,
+    inline: inline::Inline,
     pub error: Option<&'static str>,
     pub patch: Option<Patch>,
     lines: Vec<Line>,
@@ -175,7 +177,16 @@ impl Line {
         }
         ceiling = ceiling.min(original.iter().map(|i| i.y).min()?);
         floor = floor.max(original.iter().map(|i| i.y + i.h).max()?);
-        Some(Self { old: words_text(&words[start..end]), original, suffix, face, matched: face, color, x, baseline, right, stop, ceiling, floor })
+        let mut offset = 0;
+        let mut word_offsets = Vec::new();
+        for (i, word) in words[start..end].iter().enumerate() {
+            if i > 0 {
+                offset += word.separator.encode_utf16().count();
+            }
+            word_offsets.push(offset);
+            offset += word.text.encode_utf16().count();
+        }
+        Some(Self { old: words_text(&words[start..end]), word_offsets, original, suffix, face, matched: face, color, x, baseline, right, stop, ceiling, floor })
     }
 }
 
@@ -237,7 +248,10 @@ impl Edit {
         let original = selection.text(words);
         let before = words[a].text.chars().take(skip).collect();
         let after = words[b].text.chars().skip(take).collect();
-        Some(Self { value: original.clone(), native: false, original, lines, before, after, error: None, patch: None })
+        let mut edit = Self { value: original.clone(), inline: inline::Inline::default(), original, lines, before, after, error: None, patch: None };
+        edit.select(0, edit.original.encode_utf16().count());
+        edit.layout_text();
+        Some(edit)
     }
     pub(super) fn current(&self) -> (Typeface, [u8; 3]) {
         (self.lines[0].face, self.lines[0].color)
@@ -273,19 +287,21 @@ impl Edit {
         if self.value == value {
             return;
         }
+        let end = value.encode_utf16().count();
+        self.select(end, end);
         self.value = value;
         self.rebuild(src);
     }
     fn rebuild(&mut self, src: &Pixels) {
         self.error = None;
         self.patch = None;
-        if self.value == self.original && self.lines.iter().all(|l| l.face == l.matched) {
-            return;
+        if self.value != self.original || self.lines.iter().any(|l| l.face != l.matched) {
+            match self.compose(src) {
+                Ok(patch) => self.patch = patch,
+                Err(msg) => self.error = Some(msg),
+            }
         }
-        match self.compose(src) {
-            Ok(patch) => self.patch = patch,
-            Err(msg) => self.error = Some(msg),
-        }
+        self.layout_text();
     }
     fn compose(&self, src: &Pixels) -> Result<Option<Patch>, &'static str> {
         let normalized = self.value.replace("\r\n", "\n");
@@ -384,21 +400,19 @@ impl Editor {
     pub(super) fn draw_edit(&mut self, p: &Painter, frame: Rect) {
         let Some(edit) = &mut self.edit else { return };
         let k = frame.w / self.doc.pixels().w as f32;
-        let Some(patch) = &mut edit.patch else {
-            self.draw_reading(p, frame, frame);
-            return;
-        };
-        let src = &patch.pixels;
-        let target = rect(frame.x + patch.x as f32 * k, frame.y + patch.y as f32 * k, src.w as f32 * k, src.h as f32 * k);
-        let b = patch.bitmap.get_or_insert_with(|| {
-            let factor = (6144.0 / src.w.max(src.h) as f32).min(1.);
-            let px = if factor < 1. { src.shrink((src.w as f32 * factor).max(1.) as u32, (src.h as f32 * factor).max(1.) as u32) } else { src.clone() };
-            Bitmap::new(px.w, px.h, px.bgra)
-        });
-        if self.transparent {
-            p.fill(target, 0., rgb(0xededf0));
+        if let Some(patch) = &mut edit.patch {
+            let src = &patch.pixels;
+            let target = rect(frame.x + patch.x as f32 * k, frame.y + patch.y as f32 * k, src.w as f32 * k, src.h as f32 * k);
+            let b = patch.bitmap.get_or_insert_with(|| {
+                let factor = (6144.0 / src.w.max(src.h) as f32).min(1.);
+                let px = if factor < 1. { src.shrink((src.w as f32 * factor).max(1.) as u32, (src.h as f32 * factor).max(1.) as u32) } else { src.clone() };
+                Bitmap::new(px.w, px.h, px.bgra)
+            });
+            if self.transparent {
+                p.fill(target, 0., rgb(0xededf0));
+            }
+            p.image(b, target, 0., 1.);
         }
-        p.image(b, target, 0., 1.);
-        p.stroke(target.inset(-3., -3.), 4., 1.3, rgb(0x3584fa).alpha(0.85));
+        edit.draw_inline(p, frame, k);
     }
 }

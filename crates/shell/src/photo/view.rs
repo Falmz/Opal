@@ -117,10 +117,6 @@ impl Layout {
         }
         self
     }
-    pub(super) fn edit_field(&self) -> Rect {
-        let cancel = self.buttons.iter().find(|b| b.0 == Action::CancelText).unwrap().1;
-        rect(self.card.x, cancel.y, cancel.x - self.card.x - 8., cancel.h)
-    }
     pub fn at(&self, x: f32, y: f32) -> Option<Action> {
         self.buttons.iter().find(|(_, r)| r.contains(x, y)).map(|b| b.0)
     }
@@ -346,13 +342,14 @@ impl Editor {
             p.fill(swatch, 6., rgb(u32::from_be_bytes([0, r, g, b])));
             p.stroke(swatch, 6., 1., c.line);
             text(p, &format!("#{r:02X}{g:02X}{b:02X}"), rect(54., row.y, rail - 46., row.h), 13., c.text, Align::Left, 500);
-            let field = l.edit_field();
-            p.fill(field, ROW_RADIUS, c.well);
-            p.stroke(field.inset(0.65, 0.65), ROW_RADIUS, 1.3, c.accent);
-            // The actual input is a native child. Render the same value in
-            // offscreen previews where no child window is created.
-            if !edit.native {
-                text(p, &edit.value.replace("\r\n", "  ·  "), field.inset(14., 0.), 14., c.text, Align::Left, 400);
+            let cancel = l.buttons.iter().find(|b| b.0 == Action::CancelText).unwrap().1;
+            let area = rect(x + 4., cancel.y, cancel.x - x - 12., cancel.h);
+            let guide = tr("Click the text on the image to type. Drag to select.");
+            if p.measure(guide, 12.5, 400) <= area.w {
+                text(p, guide, area, 12.5, c.dim, Align::Left, 400);
+            } else {
+                let size = if p.height(guide, 12.5, 400, area.w) > area.h { 11.5 } else { 12.5 };
+                p.text(guide, area.inset(0., 3.), TextStyle { size, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
         } else if selecting && l.card.w >= 558. && self.reading.selection.active() {
             let sample = self.reading.selected().chars().take(140).collect::<String>().replace("\r\n", "  ·  ");
@@ -462,14 +459,10 @@ impl Editor {
         let hint = if let Some(edit) = &self.edit {
             if let Some(note) = edit.error {
                 note.to_owned()
+            } else if edit.multiline() {
+                format!("{}    {}", tr("Enter to apply, Esc to cancel."), tr("Shift+Enter for a new line."))
             } else {
-                let note = tr("Edit text").to_owned();
-                let guide = tr("Enter to apply, Esc to cancel.");
-                if l.card.w > 545. {
-                    format!("{note}     ·     {guide}")
-                } else {
-                    note
-                }
+                tr("Enter to apply, Esc to cancel.").into()
             }
         } else if let Some(note) = self.notice {
             note.into()

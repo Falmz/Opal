@@ -14,7 +14,12 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             WinRT::{Composition::ICompositorDesktopInterop, *},
         },
-        UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::{EM_GETSEL, EM_SETLIMITTEXT, EM_SETSEL},
+            HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 const CLASS: PCWSTR = w!("Opal.ImageEditor");
@@ -91,15 +96,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 // EN_CHANGE
                 let _ = PostMessageW(Some(h), EDIT_CHANGED, WPARAM(0), l);
             }
-            WM_CTLCOLOREDIT if l.0 != 0 && GetWindowLongPtrW(HWND(l.0 as _), GWLP_USERDATA) != 0 => {
-                let dc = HDC(w.0 as _);
-                let dark = GetWindowLongPtrW(HWND(l.0 as _), GWLP_USERDATA) == 1;
-                let bg = COLORREF(if dark { 0x1c1c1c } else { 0xf4f4f4 });
-                SetTextColor(dc, COLORREF(if dark { 0xf4f4f4 } else { 0x191919 }));
-                SetBkColor(dc, bg);
-                SetDCBrushColor(dc, bg);
-                return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
-            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_DPICHANGED => {
                 let r = &*(l.0 as *const RECT);
@@ -171,6 +167,7 @@ impl Window {
 struct Input {
     field: Window,
     anchor: Point,
+    selecting: Option<usize>,
 }
 impl Input {
     fn bounds(click: XY, canvas: smooth_core::Rect, s: f32) -> (i32, i32, i32, i32) {
@@ -179,9 +176,8 @@ impl Input {
         ((x * s) as i32, (y * s) as i32, (276. * s) as i32, (32. * s) as i32)
     }
     fn reposition(&self, editor: &Editor, layout: &Layout, s: f32) -> Result<()> {
-        if let Some(edit) = &editor.edit {
-            let field = layout.edit_field().inset(12., if edit.multiline() { 5. } else { 12. });
-            return unsafe { SetWindowPos(self.field.0, None, (field.x * s) as i32, (field.y * s) as i32, (field.w * s) as i32, (field.h * s) as i32, SWP_NOACTIVATE | SWP_NOZORDER) };
+        if editor.edit.is_some() {
+            return Ok(());
         }
         let canvas = layout.canvas;
         let r = editor.frame(canvas);
@@ -208,15 +204,16 @@ impl Input {
                 None,
             )?);
             SendMessageW(field.0, WM_SETFONT, Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)), Some(LPARAM(1)));
-            SendMessageW(field.0, 0x00c5, Some(WPARAM(512)), None); // EM_SETLIMITTEXT
+            SendMessageW(field.0, EM_SETLIMITTEXT, Some(WPARAM(512)), None);
             let _ = SetFocus(Some(field.0));
-            Ok(Self { field, anchor: pt })
+            Ok(Self { field, anchor: pt, selecting: None })
         }
     }
     fn replace(h: HWND, editor: &Editor) -> Result<Self> {
         let edit = editor.edit.as_ref().unwrap();
-        let (w, height, s) = client(h)?;
-        let layout = Layout::new(w, height, editor.tool).editing(true);
+        // Windows handles typing, keyboard selection, undo and paste. Keep
+        // its input buffer outside the clipped client area: the image layer
+        // alone paints the draft, selection and caret at the matched scale.
         unsafe {
             let flags = if edit.multiline() { ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | ES_AUTOHSCROLL } else { ES_AUTOHSCROLL };
             let field = Window(CreateWindowExW(
@@ -224,25 +221,23 @@ impl Input {
                 w!("EDIT"),
                 None,
                 WS_CHILD | WS_TABSTOP | WINDOW_STYLE(flags as u32),
+                -324,
                 0,
-                0,
-                1,
-                1,
+                320,
+                96,
                 Some(h),
                 None,
                 Some(GetModuleHandleW(None)?.into()),
                 None,
             )?);
-            SetWindowLongPtrW(field.0, GWLP_USERDATA, if editor.pal.dark { 1 } else { 2 });
-            let input = Self { field, anchor: (0, 0) };
-            input.reposition(editor, &layout, s)?;
+            let input = Self { field, anchor: (0, 0), selecting: None };
             let child = input.field.0;
             SendMessageW(child, WM_SETFONT, Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)), Some(LPARAM(1)));
-            SendMessageW(child, 0x00c5, Some(WPARAM(32_768)), None);
+            SendMessageW(child, EM_SETLIMITTEXT, Some(WPARAM(32_768)), None);
             SetWindowTextW(child, &HSTRING::from(&edit.original))?;
             let _ = ShowWindow(child, SW_SHOW);
             let _ = SetFocus(Some(child));
-            SendMessageW(child, 0x00b1, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(child, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             Ok(input)
         }
     }
@@ -251,6 +246,17 @@ impl Input {
         let mut buffer = vec![0u16; unsafe { GetWindowTextLengthW(self.field.0) } as usize + 1];
         let n = unsafe { GetWindowTextW(self.field.0, &mut buffer) };
         edit.update(editor.doc.pixels(), String::from_utf16_lossy(&buffer[..n as usize]));
+        // EM_GETSEL packs two 16-bit offsets. Our input limit is 32,768.
+        let span = unsafe { SendMessageW(self.field.0, EM_GETSEL, None, None) }.0 as u32;
+        edit.select((span & 0xffff) as usize, (span >> 16) as usize);
+    }
+    fn select(&self, editor: &mut Editor, anchor: usize, end: usize) {
+        unsafe {
+            SendMessageW(self.field.0, EM_SETSEL, Some(WPARAM(anchor)), Some(LPARAM(end as isize)));
+        }
+        if let Some(edit) = &mut editor.edit {
+            edit.select(anchor, end);
+        }
     }
     fn finish(self, editor: &mut Editor) {
         let mut buf = [0u16; 513];
@@ -421,7 +427,6 @@ impl Editor {
         if self.start_edit() {
             match Input::replace(h, self) {
                 Ok(i) => {
-                    self.edit.as_mut().unwrap().native = true;
                     *input = Some(i);
                 }
                 Err(_) => {
@@ -442,6 +447,8 @@ impl Editor {
         } else {
             self.edit = None;
         }
+        self.drag = None;
+        release(h);
         *input = None;
         self.keyboard = None;
         self.hover = None;
@@ -452,6 +459,19 @@ impl Editor {
             self.request_reading(h);
         }
         true
+    }
+    fn reveal_caret(&mut self, canvas: smooth_core::Rect) {
+        let Some(caret) = self.edit.as_ref().and_then(|e| e.caret().filter(|_| e.selection().is_empty())) else { return };
+        let f = self.frame(canvas);
+        let k = f.w / self.doc.pixels().w as f32;
+        let x = f.x + caret.x * k;
+        let y = f.y + caret.cy() * k;
+        let visible = canvas.inset(8_f32.min(canvas.w * 0.4), (caret.h * k * 0.5 + 6.).min(canvas.h * 0.4));
+        if visible.w > 0. && visible.h > 0. {
+            self.pan.0 += x.clamp(visible.x, visible.right()) - x;
+            self.pan.1 += y.clamp(visible.y, visible.bottom()) - y;
+            self.bound_pan(canvas);
+        }
     }
     fn act(&mut self, h: HWND, action: Action, layout: &Layout) {
         if !self.enabled(action) {
@@ -514,7 +534,7 @@ impl Editor {
             other => other,
         };
         let k = VIRTUAL_KEY(msg.wParam.0 as u16);
-        if msg.hwnd != h {
+        if msg.hwnd != h && m != WM_MOUSEWHEEL {
             if m != WM_KEYDOWN {
                 return Ok(Pass);
             }
@@ -530,10 +550,17 @@ impl Editor {
                     return Ok(Redraw);
                 }
                 if k == VK_A && held(VK_CONTROL) {
-                    unsafe {
-                        SendMessageW(msg.hwnd, 0x00b1, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    if let (Some(i), Some(edit)) = (input.as_ref(), &self.edit) {
+                        i.select(self, 0, edit.value.encode_utf16().count());
                     }
-                    return Ok(Handled);
+                    return Ok(Redraw);
+                }
+                if matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT) {
+                    // Navigation doesn't send EN_CHANGE. Read the native range
+                    // after DispatchMessage has processed the key.
+                    unsafe {
+                        let _ = PostMessageW(Some(h), EDIT_CHANGED, WPARAM(0), LPARAM(msg.hwnd.0 as isize));
+                    }
                 }
                 return Ok(Pass);
             }
@@ -555,6 +582,10 @@ impl Editor {
         if m == EDIT_CHANGED {
             if let Some(i) = input.as_ref().filter(|i| i.field.0 .0 as isize == msg.lParam.0 && self.edit.is_some()) {
                 i.preview(self);
+                let (w, height, _) = client(h)?;
+                if w > 0. && height > 0. && i.selecting.is_none() {
+                    self.reveal_caret(Layout::new(w, height, self.tool).canvas);
+                }
                 return Ok(Redraw);
             }
             return Ok(Handled);
@@ -602,7 +633,8 @@ impl Editor {
                 if m == LOST && unsafe { GetCapture() } == h {
                     return Ok(Handled);
                 }
-                if !std::mem::take(&mut self.close_pressed) && self.drag.take().is_none() {
+                let selecting = input.as_mut().and_then(|i| i.selecting.take()).is_some();
+                if !std::mem::take(&mut self.close_pressed) && self.drag.take().is_none() && !selecting {
                     return Ok(Handled);
                 }
                 release(h);
@@ -610,7 +642,7 @@ impl Editor {
             WM_MOUSEMOVE => {
                 let cursor = if hit.is_some() {
                     IDC_HAND
-                } else if self.drag.as_ref().is_some_and(|d| d.pan.is_some()) || held(VK_SPACE) {
+                } else if self.drag.as_ref().is_some_and(|d| d.pan.is_some()) || (self.edit.is_none() && held(VK_SPACE)) {
                     IDC_SIZEALL
                 } else if on_photo {
                     if matches!(self.tool, Tool::Text | Tool::SelectText) {
@@ -624,7 +656,11 @@ impl Editor {
                 unsafe {
                     let _ = SetCursor(Some(LoadCursorW(None, cursor)?));
                 }
-                if self.drag.is_some() {
+                if let Some(i) = input.as_ref().filter(|i| i.selecting.is_some()) {
+                    if let Some(pos) = self.edit.as_ref().and_then(|e| e.offset_at(self.reading_point(frame, xy), true)) {
+                        i.select(self, i.selecting.unwrap(), pos);
+                    }
+                } else if self.drag.is_some() {
                     self.move_drag(canvas, xy);
                 } else {
                     if hit == self.hover && self.keyboard.is_none() {
@@ -663,6 +699,36 @@ impl Editor {
                             }
                         }
                         Some(a @ (Action::ZoomIn | Action::ZoomOut | Action::Fit)) => self.act(h, a, &layout),
+                        _ if m == WM_MBUTTONDOWN => {
+                            self.drag = Some(Drag { points: Vec::new(), pan: Some(xy) });
+                            unsafe {
+                                let _ = SetCapture(h);
+                            }
+                        }
+                        _ if on_photo => {
+                            let at = self.reading_point(frame, xy);
+                            if let (Some(i), Some(edit)) = (input.as_mut(), &self.edit) {
+                                if let Some(pos) = edit.offset_at(at, false) {
+                                    let range = edit.selection();
+                                    let anchor = if held(VK_SHIFT) {
+                                        if pos < range.start {
+                                            range.end
+                                        } else {
+                                            range.start
+                                        }
+                                    } else {
+                                        pos
+                                    };
+                                    i.selecting = Some(anchor);
+                                    i.select(self, anchor, pos);
+                                    unsafe {
+                                        let _ = SetCapture(h);
+                                    }
+                                } else {
+                                    self.end_replacement(h, input, true);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     if let Some(i) = input.as_ref() {
@@ -724,6 +790,15 @@ impl Editor {
                 }
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
+                if let Some(i) = input.as_mut() {
+                    if let Some(anchor) = i.selecting.take() {
+                        if let Some(pos) = self.edit.as_ref().and_then(|e| e.offset_at(self.reading_point(frame, xy), true)) {
+                            i.select(self, anchor, pos);
+                        }
+                        release(h);
+                        return Ok(Redraw);
+                    }
+                }
                 if self.drag.is_none() {
                     return Ok(Handled);
                 }
@@ -818,8 +893,7 @@ mod tests {
             for (tool, editing) in TOOLS.into_iter().map(|t| (t, false)).chain([(Tool::SelectText, true)]) {
                 let l = Layout::new(w, h, tool).editing(editing);
                 if editing {
-                    let field = l.edit_field();
-                    assert!(field.w >= 150. && l.at(field.cx(), field.cy()).is_none());
+                    assert_eq!(l.canvas, Layout::new(w, h, tool).canvas);
                 }
                 assert_eq!(hit_test(w, h, 100., 37., false), HTCAPTION);
                 assert!(l.canvas.bottom() + 36. < h);
@@ -919,12 +993,77 @@ mod tests {
             e.event(h, &msg, &mut input)?;
             let child = input.as_ref().expect("replacement input").field.0;
             assert_eq!(e.edit.as_ref().unwrap().original.to_lowercase(), "world");
+            assert_eq!(e.edit.as_ref().unwrap().selection(), 0..5);
+            let mut native = RECT::default();
+            let mut client_area = RECT::default();
             unsafe {
-                SetWindowTextW(child, w!("river"))?;
+                GetWindowRect(child, &mut native)?;
+                GetWindowRect(h, &mut client_area)?;
             }
-            let mut changed = MSG::default();
-            while unsafe { PeekMessageW(&mut changed, Some(h), EDIT_CHANGED, EDIT_CHANGED, PM_REMOVE) }.as_bool() {
-                e.event(h, &changed, &mut input)?;
+            assert!(native.right <= client_area.left, "no visible replacement field");
+            let sync = |e: &mut Editor, input: &mut Option<Input>| -> Result<()> {
+                let mut changed = MSG::default();
+                while unsafe { PeekMessageW(&mut changed, Some(h), EDIT_CHANGED, EDIT_CHANGED, PM_REMOVE) }.as_bool() {
+                    e.event(h, &changed, input)?;
+                }
+                Ok(())
+            };
+            let click = |e: &mut Editor, input: &mut Option<Input>, message, (x, y): XY| -> Result<()> {
+                let m = MSG { hwnd: h, message, lParam: LPARAM((x * s).round() as isize | (((y * s).round() as isize) << 16)), ..Default::default() };
+                e.event(h, &m, input)?;
+                Ok(())
+            };
+            let type_char = |e: &mut Editor, input: &mut Option<Input>, ch: char| -> Result<()> {
+                unsafe {
+                    SendMessageW(child, WM_CHAR, Some(WPARAM(ch as usize)), Some(LPARAM(1)));
+                }
+                sync(e, input)
+            };
+            // Typing replaces the initially selected word, including at a
+            // non-unit zoom and pan. Click inside the replacement to insert.
+            for ch in "rver".chars() {
+                type_char(&mut e, &mut input, ch)?;
+            }
+            assert_eq!(e.edit.as_ref().unwrap().value, "rver");
+            let boundary = |e: &mut Editor, pos| {
+                let frame = e.frame(l.canvas);
+                let k = frame.w / e.doc.pixels().w as f32;
+                let edit = e.edit.as_mut().unwrap();
+                let old = edit.selection();
+                edit.select(pos, pos);
+                let r = edit.caret().unwrap();
+                edit.select(old.start, old.end);
+                (frame.x + r.x * k, frame.y + r.cy() * k)
+            };
+            let at = boundary(&mut e, 1);
+            click(&mut e, &mut input, WM_LBUTTONDOWN, at)?;
+            click(&mut e, &mut input, WM_LBUTTONUP, at)?;
+            assert_eq!(e.edit.as_ref().unwrap().selection(), 1..1);
+            type_char(&mut e, &mut input, 'i')?;
+            assert_eq!(e.edit.as_ref().unwrap().value, "river");
+            // Navigation changes the caret without EN_CHANGE.
+            let arrow = MSG { hwnd: child, message: WM_KEYDOWN, wParam: WPARAM(VK_RIGHT.0 as usize), lParam: LPARAM(1), ..Default::default() };
+            assert!(e.event(h, &arrow, &mut input)? == Response::Pass);
+            unsafe {
+                DispatchMessageW(&arrow);
+            }
+            sync(&mut e, &mut input)?;
+            assert_eq!(e.edit.as_ref().unwrap().selection(), 3..3);
+            // Select backwards and replace just the middle of the word.
+            let old_view = (e.pan, e.zoom);
+            e.zoom_at(l.canvas, word, 1.4);
+            let from = boundary(&mut e, 4);
+            let to = boundary(&mut e, 1);
+            for (message, point) in [(WM_LBUTTONDOWN, from), (WM_MOUSEMOVE, to), (WM_LBUTTONUP, to)] {
+                click(&mut e, &mut input, message, point)?;
+            }
+            assert_eq!(e.edit.as_ref().unwrap().selection(), 1..4);
+            type_char(&mut e, &mut input, 'и')?;
+            assert_eq!(e.edit.as_ref().unwrap().value, "rиr");
+            (e.pan, e.zoom) = old_view;
+            input.as_ref().unwrap().select(&mut e, 1, 2);
+            for ch in "ive".chars() {
+                type_char(&mut e, &mut input, ch)?;
             }
             let preview = e.edit.as_ref().unwrap();
             assert_eq!(preview.value, "river");
@@ -979,6 +1118,18 @@ mod tests {
         assert!(draft.multiline());
         draft.update(e.doc.pixels(), "river\r\nSave".into());
         assert!(draft.patch.is_some());
+        let mut top = 0.;
+        for i in [0, 2, 5, 7, 10, 11] {
+            draft.select(i, i);
+            let caret = draft.caret().unwrap();
+            if i == 0 {
+                top = caret.y;
+            }
+            assert_eq!(caret.y > top, i >= 7);
+            assert_eq!(draft.offset_at((caret.x, caret.cy()), false), Some(i));
+        }
+        draft.update(e.doc.pixels(), String::new());
+        assert!(draft.patch.is_some() && draft.caret().is_some());
         draft.update(e.doc.pixels(), "a\r\nb\r\nc".into());
         assert!(draft.error.is_some());
         e.end_replacement(h, &mut input, false);

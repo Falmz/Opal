@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.17
+
+### Русский
+
+**Редактируйте текст прямо на снимке.**
+
+- Выберите **Выделить текст** и дважды щёлкните по слову. Для фразы выделите её и нажмите `F2`. Ввод сразу заменит выделенный текст.
+- Чтобы исправить часть слова, поставьте курсор щелчком между буквами или выделите их мышью. Работают стрелки и выделение с `Shift`.
+- Курсор и выделение остаются на тексте при масштабировании. Внизу окна остались подсказки и кнопки **Применить** и **Отмена**.
+- Нажмите `Enter` для применения или `Esc` для отмены. В многострочном фрагменте `Shift+Enter` начинает новую строку. Сохраните отдельную PNG-копию через `Ctrl+S`.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.17/Opal.exe).
+
+### English
+
+**Edit text directly on the screenshot.**
+
+- Choose **Select text** and double-click a word. For a phrase, select it and press `F2`. Start typing to replace the selection.
+- To change just a few letters, click between characters to place the caret or drag over them. Arrow keys and `Shift` selection work too.
+- The caret and selection stay aligned as you zoom. The footer now shows shortcuts and **Apply** and **Cancel** buttons.
+- Press `Enter` to apply or `Esc` to cancel. Use `Shift+Enter` for a line break in a multi-line selection. Save a separate PNG copy with `Ctrl+S`.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.17/Opal.exe).
+
 ## 0.7.16
 
 ### Русский

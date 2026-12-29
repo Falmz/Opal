@@ -1,6 +1,6 @@
 //! Match the ink of an OCR word against local Windows fonts. All lengths are
 //! in pixels of the original bitmap, independent of the editor zoom or DPI.
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::{
     Foundation::{COLORREF, SIZE},
     Graphics::Gdi::*,
@@ -31,6 +31,15 @@ struct Canvas {
     dc: HDC,
     font: HFONT,
     bitmap: HBITMAP,
+}
+
+struct Layout {
+    canvas: Canvas,
+    pad: i32,
+    baseline: i32,
+    width: i32,
+    height: i32,
+    advance: i32,
 }
 
 impl Drop for Canvas {
@@ -64,11 +73,51 @@ impl Typeface {
         self.raster(&units(text)?)
     }
 
-    fn raster(&self, text: &[u16]) -> Option<Glyphs> {
+    fn enlarged(&self) -> Option<Self> {
         if self.fine && self.size <= 128 {
+            Some(Self { size: self.size * 4, ..*self })
+        } else {
+            None
+        }
+    }
+
+    /// Pen positions in image pixels, indexed like a native EDIT selection.
+    /// Measure the entire run once so the advances include spaces and kerning.
+    pub(super) fn caret_positions(&self, text: &str) -> Vec<f32> {
+        if text.is_empty() {
+            return vec![0.];
+        }
+        let run: Vec<u16> = text.encode_utf16().collect();
+        let mut widths = vec![0; run.len()];
+        let layout = self.enlarged().and_then(|large| large.layout(&run).map(|l| (l, 4.))).or_else(|| self.layout(&run).map(|l| (l, 1.)));
+        let scale = layout.and_then(|(layout, scale)| {
+            let mut size = SIZE::default();
+            let mut fit = 0;
+            let n = i32::try_from(run.len()).ok()?;
+            let ok = unsafe { GetTextExtentExPointW(layout.canvas.dc, PCWSTR(run.as_ptr()), n, layout.width, Some(&mut fit), Some(widths.as_mut_ptr()), &mut size) };
+            if !ok.as_bool() || fit != n {
+                return None;
+            }
+            *widths.last_mut()? = layout.advance;
+            Some(scale)
+        });
+        let mut positions = Vec::with_capacity(run.len() + 1);
+        let mut x = 0f32;
+        positions.push(x);
+        for (unit, width) in run.into_iter().zip(widths) {
+            // Never offer a second stop in the middle of a surrogate pair.
+            if !(0xd800..=0xdbff).contains(&unit) {
+                x = scale.map_or(x + self.size as f32 * 0.5, |s| x.max(width as f32 / s));
+            }
+            positions.push(x);
+        }
+        positions
+    }
+
+    fn raster(&self, text: &[u16]) -> Option<Glyphs> {
+        if let Some(large) = self.enlarged() {
             // Browser and DirectWrite screenshots often use fractional advances.
             // Compare a second rasterisation with quarter-pixel positioning.
-            let large = Self { size: self.size * 4, ..*self };
             if let Some(src) = large.draw(text) {
                 let left = src.left.div_euclid(4);
                 let top = src.top.div_euclid(4);
@@ -89,12 +138,12 @@ impl Typeface {
         }
         self.draw(text)
     }
-    fn draw(&self, text: &[u16]) -> Option<Glyphs> {
+    fn layout(&self, text: &[u16]) -> Option<Layout> {
         if !(1..=512).contains(&self.size) {
             return None;
         }
         unsafe {
-            let mut canvas = Canvas {
+            let canvas = Canvas {
                 dc: CreateCompatibleDC(None),
                 font: CreateFontW(
                     -(self.size as i32),
@@ -130,6 +179,13 @@ impl Typeface {
             if size.cx < 0 || !(1..=32767).contains(&width) || height < 1 || width.checked_mul(height)? > 4_194_304 {
                 return None;
             }
+            Some(Layout { canvas, pad, baseline: pad + metrics.tmAscent, width, height, advance: size.cx })
+        }
+    }
+    fn draw(&self, text: &[u16]) -> Option<Glyphs> {
+        let Layout { mut canvas, pad, baseline, width, height, advance } = self.layout(text)?;
+        let dc = canvas.dc;
+        unsafe {
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() },
                 ..Default::default()
@@ -143,7 +199,6 @@ impl Typeface {
             std::ptr::write_bytes(bits.cast::<u8>(), 0, n * 4);
             SetTextColor(dc, COLORREF(0x00ffffff));
             SetBkMode(dc, TRANSPARENT);
-            let baseline = pad + metrics.tmAscent;
             if SetTextAlign(dc, TA_BASELINE) == u32::MAX || !TextOutW(dc, pad, baseline, text).as_bool() || !GdiFlush().as_bool() {
                 return None;
             }
@@ -165,7 +220,7 @@ impl Typeface {
             for row in rows {
                 alpha.extend(row[left..right].iter().map(|p| p[1]));
             }
-            Some(Glyphs { w: (right - left) as u32, h: (bottom - top) as u32, alpha, left: left as i32 - pad, top: top as i32 - baseline, advance: size.cx })
+            Some(Glyphs { w: (right - left) as u32, h: (bottom - top) as u32, alpha, left: left as i32 - pad, top: top as i32 - baseline, advance })
         }
     }
 
@@ -274,6 +329,26 @@ fn difference(glyph: &Glyphs, alpha: &[u8], w: u32, h: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_caret_offsets_follow_the_drawn_run() {
+        for fine in [false, true] {
+            let face = Typeface { family: "Segoe UI", size: 30, weight: 400, italic: false, fine };
+            assert_eq!(face.caret_positions(""), [0.]);
+            let spaces = face.caret_positions("  ");
+            assert!(spaces[1] > 0. && spaces[2] > spaces[1]);
+            let text = " Wi Привет ";
+            let x = face.caret_positions(text);
+            assert_eq!(x[0], 0.);
+            assert!(x[2] - x[1] > x[3] - x[2]);
+            assert!(x.windows(2).all(|pair| pair[1] > pair[0]));
+            assert_eq!(x.last().unwrap().round() as i32, face.render(text).unwrap().advance);
+            let pair = face.caret_positions("A😀Б");
+            assert_eq!(pair.len(), 5);
+            assert_eq!(pair[1], pair[2]);
+            assert!(pair[3] > pair[2] && pair[4] > pair[3]);
+        }
+    }
 
     #[test]
     fn finds_regular_and_bold_faces_from_tightly_cropped_ink() {

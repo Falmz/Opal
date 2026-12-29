@@ -75,7 +75,7 @@ Use the pen or highlighter to mark details, add an arrow, rectangle, ellipse or 
 
 ### Replace text in an image
 
-Choose **Select text** (`9`). Double-click a word, or select a fragment and click **Edit text** (`F2`). Type the replacement in the field below the screenshot. The picture updates as you type. Use `Shift+Enter` for a line break in a multi-line selection.
+Choose **Select text** (`9`). Double-click a word, or select a fragment and click **Edit text** (`F2`). Type directly on the screenshot. The whole fragment is selected at first. To change a single letter, click to place the caret or drag to select the letter. You can also use the arrow keys. Use `Shift+Enter` for a line break in a multi-line selection.
 
 <p align="center"><img src="docs/images/replacement-en.png" width="840" alt="Monday replaced with Friday in the Opal editor, with font and colour shown on the left"></p>
 
