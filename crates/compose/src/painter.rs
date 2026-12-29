@@ -266,12 +266,30 @@ impl<'a> Painter<'a> {
             self.circle(x, y, width * 0.5, col);
             return;
         }
+        // Long strokes may be repainted through a tiny clip. Keep all runs in
+        // one geometry so a translucent marker never darkens at crossings.
+        let pad = width * 0.5 + 2. / self.scale;
+        let visible = self.seen.inset(-pad, -pad);
         let g = self.path(|s| unsafe {
-            s.BeginFigure(v2(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+            let mut open = false;
+            let mut last = v2(x, y);
             for &(a, b) in tail {
-                s.AddLine(v2(a, b));
+                let next = v2(a, b);
+                if last.X.max(a) >= visible.x && last.X.min(a) <= visible.right() && last.Y.max(b) >= visible.y && last.Y.min(b) <= visible.bottom() {
+                    if !open {
+                        s.BeginFigure(last, D2D1_FIGURE_BEGIN_HOLLOW);
+                        open = true;
+                    }
+                    s.AddLine(next);
+                } else if open {
+                    s.EndFigure(D2D1_FIGURE_END_OPEN);
+                    open = false;
+                }
+                last = next;
             }
-            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            if open {
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }

@@ -240,28 +240,31 @@ impl Editor {
         let r = self.frame(canvas);
         self.pan = (r.cx() - canvas.cx(), r.cy() - canvas.cy());
     }
-    fn move_drag(&mut self, canvas: Rect, pos: XY) {
+    /// Returns whether this movement needs another preview.
+    fn move_drag(&mut self, canvas: Rect, pos: XY) -> bool {
         let frame = self.frame(canvas);
         if self.tool == Tool::SelectText && self.drag.as_ref().is_some_and(|d| d.pan.is_none()) {
             let at = self.reading_point(frame, pos);
             self.reading.selection.extend(&self.reading.words, at);
-            return;
+            return true;
         }
         let pt = self.image_point(frame, pos);
-        let Some(d) = &mut self.drag else { return };
+        let Some(d) = &mut self.drag else { return false };
         if let Some(last) = d.pan {
             d.pan = Some(pos);
             self.pan.0 += pos.0 - last.0;
             self.pan.1 += pos.1 - last.1;
             self.bound_pan(canvas);
         } else {
-            if d.points.last() != Some(&pt) {
-                if d.points.len() > 1 && !matches!(self.tool, Tool::Pen | Tool::Marker) {
-                    d.points.pop();
-                }
-                d.points.push(pt);
+            if d.points.last() == Some(&pt) {
+                return false;
             }
+            if d.points.len() > 1 && !matches!(self.tool, Tool::Pen | Tool::Marker) {
+                d.points.pop();
+            }
+            d.points.push(pt);
         }
+        true
     }
 }
 pub enum Preview<'a> {

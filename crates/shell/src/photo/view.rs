@@ -275,7 +275,8 @@ impl Editor {
             self.draw_edit(p, r);
         } else if self.tool == Tool::SelectText {
             self.draw_reading(p, r, canvas);
-        } else {
+        } else if !self.freehand() {
+            // Freehand ink has its own transparent surface during the drag.
             self.draw_drag(p, r);
         }
         p.unclip();

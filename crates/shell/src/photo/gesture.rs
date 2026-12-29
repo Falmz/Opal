@@ -7,6 +7,20 @@ use smooth_core::{
 };
 
 impl Editor {
+    pub(super) fn freehand(&self) -> bool {
+        matches!(self.tool, Tool::Pen | Tool::Marker) && self.drag.as_ref().is_some_and(|drag| drag.pan.is_none())
+    }
+    /// One mouse move adds one segment. Include both round caps, the
+    /// previous join and a margin for antialiasing, in the same DIPs as draw_drag.
+    pub(super) fn stroke_damage(&self, frame: Rect) -> Option<Rect> {
+        let [.., a, b] = self.drag.as_ref()?.points.as_slice() else { return None };
+        let k = frame.w / self.doc.pixels().w as f32;
+        let pad = self.thickness() as f32 * k * 0.5 + 2.;
+        let x = frame.x + (a.0.min(b.0) as f32 + 0.5) * k;
+        let y = frame.y + (a.1.min(b.1) as f32 + 0.5) * k;
+        Some(rect(x, y, a.0.abs_diff(b.0) as f32 * k, a.1.abs_diff(b.1) as f32 * k).inset(-pad, -pad))
+    }
+
     pub(super) fn draw_drag(&self, p: &Painter, frame: Rect) {
         let Some(drag) = self.drag.as_ref().filter(|d| d.pan.is_none()) else { return };
         let (Some(&a), Some(&b)) = (drag.points.first(), drag.points.last()) else { return };

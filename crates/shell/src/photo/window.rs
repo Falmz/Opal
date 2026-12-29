@@ -277,6 +277,18 @@ impl Drop for Apartment {
         unsafe { RoUninitialize() }
     }
 }
+struct EditorLayers {
+    base: Layer,
+    ink: Layer,
+}
+impl EditorLayers {
+    fn new(gfx: &std::rc::Rc<Gfx>) -> Result<Self> {
+        let base = gfx.layer()?;
+        let ink = gfx.layer()?;
+        base.visual.Children()?.InsertAtTop(&ink.visual)?;
+        Ok(Self { base, ink })
+    }
+}
 pub(super) fn run(source: Option<Source>, pal: Palette) -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
@@ -296,11 +308,11 @@ pub(super) fn run(source: Option<Source>, pal: Palette) -> Result<()> {
     let h = win.0;
     let gfx = Gfx::new()?;
     let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
-    let layer = gfx.layer()?;
-    target.SetRoot(&layer.visual)?;
+    let layers = EditorLayers::new(&gfx)?;
+    target.SetRoot(&layers.base.visual)?;
     let mut input = None;
     let mut msg = MSG::default();
-    editor.draw(h, &layer)?;
+    editor.draw(h, &layers, false)?;
     unsafe {
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
@@ -314,12 +326,12 @@ pub(super) fn run(source: Option<Source>, pal: Palette) -> Result<()> {
         if msg.hwnd == h || input.as_ref().is_some_and(|i: &Input| i.field.0 == msg.hwnd) {
             match editor.event(h, &msg, &mut input)? {
                 Response::Quit => break,
-                Response::Redraw => {
-                    if let Err(err) = editor.draw(h, &layer) {
+                repaint @ (Response::Redraw | Response::Ink) => {
+                    if let Err(err) = editor.draw(h, &layers, repaint == Response::Ink) {
                         if !gfx.recover() {
                             return Err(err);
                         }
-                        editor.draw(h, &layer)?;
+                        editor.draw(h, &layers, false)?;
                     }
                     continue;
                 }
@@ -339,6 +351,7 @@ enum Response {
     Pass,
     Handled,
     Redraw,
+    Ink,
     Quit,
 }
 fn keys(k: VIRTUAL_KEY, tool: Tool, ctrl: bool, shift: bool) -> Option<Action> {
@@ -382,12 +395,30 @@ fn release(h: HWND) {
     }
 }
 impl Editor {
-    fn draw(&mut self, h: HWND, layer: &Layer) -> Result<()> {
+    fn draw(&mut self, h: HWND, layers: &EditorLayers, ink_only: bool) -> Result<()> {
         let (w, height, s) = client(h)?;
         if w < 1. || height < 1. {
             return Ok(());
         }
-        layer.paint(w, height, s, |p| self.paint(p, s))
+        let active = self.freehand();
+        let partial = ink_only && active && !layers.base.stale();
+        if !partial {
+            layers.base.paint(w, height, s, |p| self.paint(p, s))?;
+            layers.ink.visual.SetIsVisible(active)?;
+        }
+        if active {
+            let canvas = Layout::new(w, height, self.tool).canvas;
+            let frame = self.frame(canvas);
+            let damage = if partial { self.stroke_damage(frame) } else { None };
+            layers.ink.paint_region(w, height, s, damage, |p| {
+                p.clip(canvas);
+                p.clip(frame);
+                self.draw_drag(p, frame);
+                p.unclip();
+                p.unclip();
+            })?;
+        }
+        Ok(())
     }
     fn save(&mut self, h: HWND) -> bool {
         match files::save_as(h, self.doc.pixels(), self.path.as_deref()) {
@@ -661,7 +692,12 @@ impl Editor {
                         i.select(self, i.selecting.unwrap(), pos);
                     }
                 } else if self.drag.is_some() {
-                    self.move_drag(canvas, xy);
+                    if !self.move_drag(canvas, xy) {
+                        return Ok(Handled);
+                    }
+                    if self.freehand() {
+                        return Ok(Ink);
+                    }
                 } else {
                     if hit == self.hover && self.keyboard.is_none() {
                         return Ok(Handled);
@@ -1167,6 +1203,90 @@ mod tests {
         assert_eq!(e.image_point(r, (r.x - 1., r.y - 1.)), (0, 0));
     }
     #[test]
+    fn pen_stays_with_pointer_in_hidden_window() -> Result<()> {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _apt = Apartment;
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let win = Window::new(true)?;
+        let h = win.0;
+        let gfx = Gfx::new()?;
+        let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
+        let layers = EditorLayers::new(&gfx)?;
+        target.SetRoot(&layers.base.visual)?;
+        let bench = std::env::var_os("OPAL_PEN_BENCH").is_some();
+        if bench {
+            // The monitor under the pointer can change between runs.
+            unsafe { SetWindowPos(h, None, 0, 0, 1120, 790, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)? };
+        }
+        let (w, height, s) = client(h)?;
+        let original = Arc::new(if bench { Pixels { w: 3840, h: 2160, bgra: vec![255; 3840 * 2160 * 4] } } else { sample() });
+        let mut e = Editor::from_source(Source::Memory(original.clone()), default_palette(true))?;
+        let send = |e: &mut Editor, message, (x, y): XY| -> Result<Response> {
+            let (px, py) = ((x * s).round() as isize, (y * s).round() as isize);
+            let msg = MSG { hwnd: h, message, lParam: LPARAM(px | (py << 16)), ..Default::default() };
+            let result = e.event(h, &msg, &mut None)?;
+            if matches!(result, Response::Redraw | Response::Ink) {
+                e.draw(h, &layers, result == Response::Ink)?;
+            }
+            Ok(result)
+        };
+        for tool in [Tool::Pen, Tool::Marker] {
+            e.tool = tool;
+            let canvas = Layout::new(w, height, tool).canvas;
+            let frame = e.frame(canvas);
+            let pos = |i: usize| {
+                let t = i as f32 * 0.035;
+                (frame.cx() + 0.36 * frame.w * t.sin(), frame.cy() + 0.34 * frame.h * (2. * t).sin())
+            };
+            send(&mut e, WM_LBUTTONDOWN, pos(0))?;
+            assert!(layers.ink.visual.IsVisible()?);
+            assert!(send(&mut e, WM_MOUSEMOVE, pos(0))? == Response::Handled);
+            let count = if bench { 240 } else { 16 };
+            let mut times = vec![];
+            for i in 1..=count {
+                let at = pos(i);
+                let start = std::time::Instant::now();
+                let response = send(&mut e, WM_MOUSEMOVE, at)?;
+                times.push(start.elapsed().as_micros());
+                assert!(response == Response::Ink || response == Response::Handled);
+                let xy = ((at.0 * s).round() / s, (at.1 * s).round() / s);
+                assert_eq!(e.drag.as_ref().unwrap().points.last(), Some(&e.image_point(frame, xy)));
+            }
+            if bench {
+                times.sort_unstable();
+                println!("{tool:?} {count} moves, {w}x{height} @{s} median={}us p95={}us sum={}us", times[count / 2], times[count * 95 / 100], times.iter().sum::<u128>());
+            }
+            assert!(e.doc.pixels().bgra == original.bgra);
+            let end = (frame.x + frame.w * 0.93, frame.cy());
+            send(&mut e, WM_LBUTTONUP, end)?;
+            assert!(!layers.ink.visual.IsVisible()?);
+            let (x, y) = e.image_point(frame, ((end.0 * s).round() / s, (end.1 * s).round() / s));
+            let offset = (y as usize * original.w as usize + x as usize) * 4;
+            assert_ne!(&e.doc.pixels().bgra[offset..offset + 4], &[255; 4]);
+            e.history(Action::Undo);
+            assert!(e.doc.pixels().bgra == original.bgra);
+            if !bench {
+                for zoom in [0.5, 1.5, 4.] {
+                    e.zoom = zoom;
+                    let frame = e.frame(canvas);
+                    let from = frame.center_point();
+                    let to = (from.0 + 59., from.1 - 21.);
+                    send(&mut e, WM_LBUTTONDOWN, from)?;
+                    assert!(send(&mut e, WM_MOUSEMOVE, to)? == Response::Ink);
+                    let damage = e.stroke_damage(frame).unwrap();
+                    assert!(damage.contains(from.0, from.1) && damage.contains(to.0, to.1));
+                    send(&mut e, WM_RBUTTONDOWN, to)?;
+                    assert!(!layers.ink.visual.IsVisible()? && e.drag.is_none());
+                    assert!(e.doc.pixels().bgra == original.bgra);
+                }
+                e.reset_view();
+            }
+        }
+        assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+        Ok(())
+    }
+    #[test]
     fn editor_draws_and_undoes_in_a_private_hidden_window() -> Result<()> {
         unsafe {
             RoInitialize(RO_INIT_SINGLETHREADED)?;
@@ -1185,11 +1305,11 @@ mod tests {
         assert_eq!((inner.right, inner.bottom), (outer.right - outer.left, outer.bottom - outer.top));
         let gfx = Gfx::new()?;
         let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)? };
-        let layer = gfx.layer()?;
-        target.SetRoot(&layer.visual)?;
+        let layers = EditorLayers::new(&gfx)?;
+        target.SetRoot(&layers.base.visual)?;
         let original = Arc::new(sample());
         let mut e = Editor::from_source(Source::Memory(original.clone()), default_palette(true))?;
-        e.draw(h, &layer)?;
+        e.draw(h, &layers, false)?;
         let (w, height, s) = client(h)?;
         let l = Layout::new(w, height, e.tool);
         let r = e.frame(l.canvas);
@@ -1209,7 +1329,7 @@ mod tests {
         click(&mut e, Action::Tool(Tool::Arrow))?;
         send(&mut e, WM_LBUTTONDOWN, (r.cx() - 60., r.cy() - 45.))?;
         send(&mut e, WM_MOUSEMOVE, r.center_point())?;
-        e.draw(h, &layer)?;
+        e.draw(h, &layers, false)?;
         send(&mut e, WM_LBUTTONUP, (r.cx() + 60., r.cy() + 45.))?;
         assert_ne!(e.doc.pixels(), original.as_ref());
         click(&mut e, Action::Undo)?;
@@ -1217,7 +1337,7 @@ mod tests {
         assert_eq!(e.doc.pixels(), original.as_ref());
         click(&mut e, Action::Redo)?;
         assert!(e.doc.dirty());
-        e.draw(h, &layer)?;
+        e.draw(h, &layers, false)?;
         assert!(!unsafe { IsWindowVisible(h) }.as_bool());
         Ok(())
     }

@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.20
+
+### Русский
+
+**Перо и маркер в редакторе снимков быстрее следуют за курсором.**
+
+- Во время рисования Opal обновляет участок под штрихом. Фото и элементы окна остаются на отдельном слое.
+- На пересечениях маркер сохраняет прозрачность. Отпустите кнопку мыши, чтобы завершить штрих, или нажмите Esc, чтобы его отменить.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.20/Opal.exe).
+
+### English
+
+**The pen and highlighter in the image editor follow the pointer more closely.**
+
+- While you draw, Opal updates the area under the stroke. The image and controls stay on a separate layer.
+- Crossing the same stroke keeps the highlighter's opacity consistent. Release the mouse button to finish the stroke or press Esc to cancel it.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.20/Opal.exe).
+
 ## 0.7.19
 
 ### Русский
