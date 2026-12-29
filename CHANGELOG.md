@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.19
+
+### Русский
+
+**Редактор снимков точнее определяет размер жирного Consolas.**
+
+- Если при замене текста редактор выбирал 31 пиксель вместо 30, теперь он дополнительно проверяет, сколько места на снимке занимает каждый символ. Это помогает различать близкие размеры моноширинного шрифта.
+- Курсор и выделение в таком тексте используют тот же шаг, что и буквы.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.19/Opal.exe).
+
+### English
+
+**The screenshot editor matches bold Consolas sizes more accurately.**
+
+- In cases where the editor chose 31 pixels instead of 30, Opal now checks how much space each character occupies in the screenshot. This helps distinguish similar sizes of monospaced text.
+- The caret and selection use the same spacing as the rendered letters.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.19/Opal.exe).
+
 ## 0.7.18
 
 ### Русский

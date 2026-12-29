@@ -19,6 +19,7 @@ pub(super) struct Typeface {
 enum Raster {
     Native,
     Supersampled,
+    WholeCells,
     Monochrome,
 }
 
@@ -47,6 +48,8 @@ struct Layout {
     width: i32,
     height: i32,
     advance: i32,
+    fixed_pitch: bool,
+    cell: Option<i32>,
 }
 
 impl Drop for Canvas {
@@ -81,7 +84,7 @@ impl Typeface {
     }
 
     fn enlarged(&self) -> Option<Self> {
-        if self.raster == Raster::Supersampled && self.size <= 128 {
+        if matches!(self.raster, Raster::Supersampled | Raster::WholeCells) && self.size <= 128 {
             Some(Self { size: self.size * 4, ..*self })
         } else {
             None
@@ -96,7 +99,11 @@ impl Typeface {
         }
         let run: Vec<u16> = text.encode_utf16().collect();
         let mut widths = vec![0; run.len()];
-        let layout = self.enlarged().and_then(|large| large.layout(&run).map(|l| (l, 4.))).or_else(|| self.layout(&run).map(|l| (l, 1.)));
+        let layout = self.enlarged().and_then(|large| large.layout(&run, 4).map(|l| (l, 4.))).or_else(|| self.layout(&run, 1).map(|l| (l, 1.)));
+        if let Some((Layout { cell: Some(cell), .. }, scale)) = &layout {
+            let step = *cell as f32 / *scale;
+            return (0..=run.len()).map(|i| i as f32 * step).collect();
+        }
         let scale = layout.and_then(|(layout, scale)| {
             let mut size = SIZE::default();
             let mut fit = 0;
@@ -125,7 +132,7 @@ impl Typeface {
         if let Some(large) = self.enlarged() {
             // Browser and DirectWrite screenshots often use fractional advances.
             // Compare a second rasterisation with quarter-pixel positioning.
-            if let Some(src) = large.draw(text) {
+            if let Some(src) = large.draw(text, 4) {
                 let left = src.left.div_euclid(4);
                 let top = src.top.div_euclid(4);
                 let dx = src.left.rem_euclid(4) as u32;
@@ -143,9 +150,9 @@ impl Typeface {
                 return Some(Glyphs { w, h, alpha, left, top, advance: (src.advance + 2) / 4 });
             }
         }
-        self.draw(text)
+        self.draw(text, 1)
     }
-    fn layout(&self, text: &[u16]) -> Option<Layout> {
+    fn layout(&self, text: &[u16], scale: i32) -> Option<Layout> {
         if !(1..=512).contains(&self.size) {
             return None;
         }
@@ -179,6 +186,17 @@ impl Typeface {
             if !GetTextMetricsW(dc, &mut metrics).as_bool() || !GetTextExtentPoint32W(dc, text, &mut size).as_bool() {
                 return None;
             }
+            // Despite its name TMPF_FIXED_PITCH is set for variable-pitch fonts.
+            // Preserve shaping for combining marks, surrogate pairs and scripts
+            // that do not have a one-to-one mapping from UTF-16 units to cells.
+            let fixed_pitch = !metrics.tmPitchAndFamily.contains(TMPF_FIXED_PITCH) && text.iter().all(|&c| matches!(c, 0x20..=0x7e | 0xa0..=0x24f | 0x400..=0x481 | 0x48a..=0x52f));
+            let cell = if self.raster == Raster::WholeCells && scale > 1 && fixed_pitch {
+                let pitch = ((metrics.tmAveCharWidth + scale / 2) / scale).max(1) * scale;
+                size.cx = pitch.checked_mul(i32::try_from(text.len()).ok()?)?;
+                Some(pitch)
+            } else {
+                None
+            };
             // Leave space for italic overhangs, combining marks and descenders.
             let pad = (self.size as i32 / 2) + 3;
             let width = size.cx.checked_add(2 * pad)?;
@@ -186,11 +204,11 @@ impl Typeface {
             if size.cx < 0 || !(1..=32767).contains(&width) || height < 1 || width.checked_mul(height)? > 4_194_304 {
                 return None;
             }
-            Some(Layout { canvas, pad, baseline: pad + metrics.tmAscent, width, height, advance: size.cx })
+            Some(Layout { canvas, pad, baseline: pad + metrics.tmAscent, width, height, advance: size.cx, fixed_pitch, cell })
         }
     }
-    fn draw(&self, text: &[u16]) -> Option<Glyphs> {
-        let Layout { mut canvas, pad, baseline, width, height, advance } = self.layout(text)?;
+    fn draw(&self, text: &[u16], scale: i32) -> Option<Glyphs> {
+        let Layout { mut canvas, pad, baseline, width, height, advance, cell, .. } = self.layout(text, scale)?;
         let dc = canvas.dc;
         unsafe {
             let info = BITMAPINFO {
@@ -206,7 +224,16 @@ impl Typeface {
             std::ptr::write_bytes(bits.cast::<u8>(), 0, n * 4);
             SetTextColor(dc, COLORREF(0x00ffffff));
             SetBkMode(dc, TRANSPARENT);
-            if SetTextAlign(dc, TA_BASELINE) == u32::MAX || !TextOutW(dc, pad, baseline, text).as_bool() || !GdiFlush().as_bool() {
+            if SetTextAlign(dc, TA_BASELINE) == u32::MAX {
+                return None;
+            }
+            let drawn = if let Some(pitch) = cell {
+                let advances = vec![pitch; text.len()];
+                ExtTextOutW(dc, pad, baseline, ETO_OPTIONS(0), None, PCWSTR(text.as_ptr()), text.len() as u32, Some(advances.as_ptr()))
+            } else {
+                TextOutW(dc, pad, baseline, text)
+            };
+            if !drawn.as_bool() || !GdiFlush().as_bool() {
                 return None;
             }
             // GDI does not define the alpha channel. White on black gives
@@ -303,6 +330,34 @@ impl Typeface {
                                 return Some(candidate);
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Some renderers round a monospaced font's cell at high resolution.
+        // GDI's hinted advance at the target size can differ by a pixel per
+        // letter. Fit the glyph size separately from that accumulated drift.
+        let (loss, face) = best;
+        if raster != Raster::Monochrome && loss > 0.015 && text.len() >= 3 && w <= 480 && h <= 68 && face.layout(&text, 1).is_some_and(|l| l.fixed_pitch) {
+            // The wrong pitch can also make a heavy stroke look like two
+            // thin ones. Recheck both weights with the same cell width.
+            for step in [0, -1, 1, -2, 2] {
+                let size = face.size.saturating_add_signed(step);
+                if !(4..=128).contains(&size) {
+                    continue;
+                }
+                for weight in [400, 700] {
+                    let candidate = Self { size, weight, raster: Raster::WholeCells, ..face };
+                    let Some(native) = candidate.layout(&text, 1) else { continue };
+                    let Some(g) = candidate.raster(&text) else { continue };
+                    if native.advance == g.advance {
+                        continue;
+                    }
+                    let score = registered(&g, alpha, w, h);
+                    // Require the alternative pitch to at least halve the
+                    // error. Close calls retain the unmodified layout.
+                    if score < loss * 0.5 && score < best.0 {
+                        best = (score, candidate);
                     }
                 }
             }
@@ -494,6 +549,33 @@ mod tests {
         assert_eq!(found, face);
         assert!(found.render("Help").unwrap().alpha.iter().all(|&a| a == 0 || a == 255));
     }
+    #[test]
+    fn monospaced_advance_can_be_identical_at_different_font_sizes() {
+        let word = "системы";
+        let grid = Typeface { family: "Consolas", size: 30, weight: 700, italic: false, raster: Raster::WholeCells };
+        let larger = Typeface { size: 31, raster: Raster::Supersampled, ..grid };
+        let small_run = grid.render(word).unwrap();
+        let large_run = larger.render(word).unwrap();
+        assert_eq!(small_run.advance, large_run.advance);
+        for (face, run) in [(grid, small_run), (larger, large_run)] {
+            let found = Typeface::estimate(word, &run.alpha, run.w, run.h).unwrap();
+            assert_eq!((found.family, found.weight, found.size), (face.family, face.weight, face.size));
+            let stops = found.caret_positions(word);
+            assert_eq!(*stops.last().unwrap(), run.advance as f32);
+            assert!(stops.windows(2).all(|pair| pair[1] - pair[0] == stops[1]));
+        }
+    }
+
+    #[test]
+    fn cell_spacing_does_not_override_complex_text_or_a_proportional_face() {
+        let grid = Typeface { family: "Consolas", size: 30, weight: 700, italic: false, raster: Raster::WholeCells };
+        for (face, text) in [(grid, "A😀Б"), (grid, "e\u{301}"), (Typeface { family: "Arial", ..grid }, "WiWi")] {
+            let normal = Typeface { raster: Raster::Supersampled, ..face };
+            assert_eq!(face.caret_positions(text), normal.caret_positions(text));
+            assert_eq!(face.render(text).unwrap().alpha, normal.render(text).unwrap().alpha);
+        }
+    }
+
     #[test]
     fn keeps_the_pen_position_separate_from_the_ink() {
         let face = Typeface { family: "Consolas", size: 26, weight: 400, italic: false, raster: Raster::Native };
