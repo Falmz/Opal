@@ -76,6 +76,11 @@ pub fn ocr_file(path: &str) -> Result<String, &'static str> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| tr("Text recognition is unavailable. Check your Windows language packs."))?;
     let _apartment = Apartment;
     let mut pixels = image::load_for_editing(path).map_err(|_| tr("Could not open the image"))?;
+    flatten_on_white(&mut pixels);
+    recognize(&pixels)
+}
+
+pub(crate) fn flatten_on_white(pixels: &mut image::Pixels) {
     // WIC returns premultiplied BGRA. Composite transparent areas on white.
     for [b, g, r, a] in pixels.bgra.as_chunks_mut::<4>().0 {
         let white = 255 - *a;
@@ -84,7 +89,6 @@ pub fn ocr_file(path: &str) -> Result<String, &'static str> {
         *r = r.saturating_add(white);
         *a = 255;
     }
-    recognize(&pixels)
 }
 
 fn extracted(text: String, empty: &'static str) -> Result<Option<Clip>, &'static str> {

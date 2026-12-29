@@ -13,6 +13,7 @@ pub(super) enum Tool {
     Mosaic,
     Crop,
     Text,
+    SelectText,
 }
 
 pub(super) type Point = (i32, i32);
@@ -175,6 +176,7 @@ impl Document {
                 }
                 (area, Vec::new())
             }
+            Tool::SelectText => return false,
             Tool::Text => {
                 let Some(label) = letter::mask(p, start, text, width) else { return false };
                 label

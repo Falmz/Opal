@@ -236,7 +236,7 @@ pub fn qr(p: &Pixels) -> Option<String> {
 
 mod ocr;
 mod prepare;
-pub use ocr::text;
+pub use ocr::{recognize_text, text, words_text, Word as TextWord};
 
 #[cfg(test)]
 mod tests {
@@ -291,7 +291,12 @@ mod tests {
             if !OcrEngine::IsLanguageSupported(&lang).unwrap_or(false) {
                 continue;
             }
-            let found = text(&sample(label), if ru { Lang::Ru } else { Lang::En }).unwrap();
+            let p = sample(label);
+            let lang = if ru { Lang::Ru } else { Lang::En };
+            let words = recognize_text(&p, lang).unwrap();
+            assert!(words.iter().all(|w| w.x >= 0. && w.y >= 0. && w.w > 0. && w.h > 0. && w.x + w.w <= p.w as f32 && w.y + w.h <= p.h as f32));
+            let found = text(&p, lang).unwrap();
+            assert_eq!(words_text(&words), found);
             eprintln!("{tag} OCR: {found}");
             assert_eq!(found.to_lowercase(), label.to_lowercase());
         }

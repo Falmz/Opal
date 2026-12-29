@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.15
+
+### Русский
+
+**В редакторе Opal теперь можно выделять и копировать текст прямо со снимка.**
+
+- Откройте снимок и выберите **Выделить текст** слева или нажмите `9`. Щёлкните по подчёркнутому слову или протяните мышь по нескольким строкам.
+- Нажмите **Копировать текст** или `Ctrl+C`. Сочетание `Ctrl+A` выделяет весь текст, а `Esc` снимает выделение. Кнопка **Копировать снимок** по-прежнему доступна.
+- Распознавание работает локально, даже если вы открыли файл с диска или не включали распознавание при съёмке. После правок Opal заново читает изменённое изображение. Подсветка в PNG не сохраняется.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.15/Opal.exe).
+
+### English
+
+**Select and copy text directly from a screenshot in the Opal image editor.**
+
+- Open a screenshot and choose **Select text** in the sidebar or press `9`. Click an underlined word or drag across several lines.
+- Click **Copy text** or press `Ctrl+C`. Use `Ctrl+A` to select all recognised text and `Esc` to clear the selection. **Copy image** remains available.
+- Recognition runs locally, including on files opened from disk and screenshots taken with recognition off. Opal reads the updated image after edits. Highlights stay out of exported PNGs.
+
+Update via **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.15/Opal.exe).
+
 ## 0.7.14
 
 ### Русский

@@ -67,17 +67,24 @@ Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to 
 
 Click the screenshot in the pill or choose **Edit image** from a picture’s menu in clipboard history. The editor opens in its own Opal window without launching Paint. With clipboard history off, click the **Copied. Edit image** notification. Opal opens the screenshot directly from memory without creating a temporary file.
 
-<p align="center"><img src="docs/images/editor-en.png" width="840" alt="Opal image editor with markup tools and a colour palette"></p>
+<p align="center"><img src="docs/images/editor-en.png" width="840" alt="Selecting a line of recognised text in the Opal image editor"></p>
 
 Choose a tool in the left sidebar. You can adjust colour and line thickness below the image. Double-click the title to maximise the window or restore its previous size.
 
 Use the pen or highlighter to mark details, add an arrow, rectangle, ellipse or text, or crop and rotate the picture. **Pixelate** turns a selected area into blocks. Crop out passwords and other secrets before sharing. Pixelation may leave sensitive text readable.
 
+### Copy text from a screenshot
+
+Choose **Select text** in the sidebar or press `9`. When blue lines appear under recognised words, click a word or drag across part of a word or several lines. Choose **Copy text** or press `Ctrl+C`. To copy the whole picture instead, click **Copy image**.
+
+Recognition runs locally on the current image, including files opened from disk. It works even if recognition during capture is off. The highlights stay out of the exported PNG. Character positions within a word are approximate. Check the selection preview at the bottom of the window.
+
 | In the editor | Action |
 |---|---|
 | `Ctrl+O` | Open an image from disk |
 | `Ctrl+S` | Save a separate PNG copy. Opal prevents overwriting the original file |
-| `Ctrl+C` | Copy the edited image to the clipboard |
+| `Ctrl+C` | Copy the selected text in **Select text** mode or the image in other modes |
+| `Ctrl+A` / `Esc` | Select all recognised text or clear the selection |
 | `Ctrl+Z` / `Ctrl+Y` | Undo or redo an edit |
 
 To run the editor on its own, use `.\Opal.exe --edit` in PowerShell. You can pass a file path directly, for example `.\Opal.exe --edit "D:\Photos\My screenshot.png"`.

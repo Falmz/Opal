@@ -61,6 +61,12 @@ impl Layout {
         let status_bottom = if tool == Tool::Crop { h - 6. } else { row_y };
         let card = rect(x, 106., span, (status_bottom - 36. - 106.).max(12.));
         let canvas = card.inset(5., 5.);
+        if tool == Tool::SelectText {
+            let step = 148.0_f32.min((span - 8.) * 0.5);
+            buttons.push((Action::SelectAll, rect(right - step * 2. - 8., row_y, step, 44.)));
+            buttons.push((Action::CopyText, rect(right - step, row_y, step, 44.)));
+            return Self { canvas, buttons, rail, divider, zoom, card, ink: None, width: None };
+        }
         let compact = span < 550. && tool != Tool::Mosaic;
         let split = if tool == Tool::Mosaic { 0. } else { (span * 0.57).round() };
         let mut choices = |r: Rect, n: usize, max_step: f32, label_width: f32, make: fn(usize) -> Action| {
@@ -96,6 +102,8 @@ impl Action {
             Self::Close => tr("Close"),
             Self::Open => tr("Open"),
             Self::Copy => tr("Copy"),
+            Self::CopyText => tr("Copy text"),
+            Self::SelectAll => tr("Select all"),
             Self::Save => tr("Save a copy"),
             Self::Undo => tr("Undo"),
             Self::Redo => tr("Redo"),
@@ -112,6 +120,7 @@ impl Action {
                 Tool::Rect => tr("Rectangle"),
                 Tool::Ellipse => tr("Ellipse"),
                 Tool::Text => tr("Text"),
+                Tool::SelectText => tr("Select text"),
                 Tool::Mosaic => tr("Pixelate"),
                 Tool::Crop => tr("Crop"),
             },
@@ -121,7 +130,8 @@ impl Action {
         let hotkey = match self {
             Self::Close => "Esc",
             Self::Open => "Ctrl + O",
-            Self::Copy => "Ctrl + C",
+            Self::Copy | Self::CopyText => "Ctrl + C",
+            Self::SelectAll => "Ctrl + A",
             Self::Save => "Ctrl + S",
             Self::Undo => "Ctrl + Z",
             Self::Redo => "Ctrl + Y",
@@ -152,6 +162,13 @@ fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
         }
         Tool::Rect => p.stroke(r.center(15., 12.), 2., 1.35, c),
         Tool::Ellipse => p.outline_ellipse(r.center(16., 13.), 1.35, c),
+        Tool::SelectText => {
+            for (dx, dy) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
+                line(&[(dx * 5., dy * 9.), (dx * 10., dy * 9.), (dx * 10., dy * 4.)]);
+            }
+            line(&[(-5., -2.5), (5., -2.5)]);
+            line(&[(-5., 2.5), (2., 2.5)]);
+        }
         Tool::Text => {
             line(&[(-8., -4.), (-8., -8.), (8., -8.), (8., -4.)]);
             line(&[(0., -8.), (0., 8.)]);
@@ -206,7 +223,11 @@ impl Editor {
             }
         }
         p.image(thumb, r, 0., 1.);
-        self.draw_drag(p, r);
+        if self.tool == Tool::SelectText {
+            self.draw_reading(p, r, canvas);
+        } else {
+            self.draw_drag(p, r);
+        }
         p.unclip();
         p.unclip();
     }
@@ -254,6 +275,14 @@ impl Editor {
             }
         }
 
+        let selecting = self.tool == Tool::SelectText;
+        if selecting && l.card.w >= 495. && self.reading.selection.active() {
+            let sample = self.reading.selected().chars().take(140).collect::<String>().replace("\r\n", "  ·  ");
+            let line = rect(x, h - 62., l.card.w - 314., 44.);
+            p.fill(line, ROW_RADIUS, c.card);
+            text(p, &sample, line.inset(14., 0.), 13.5, c.text, Align::Left, 400);
+        }
+
         for &(button, r) in &l.buttons {
             let selected = button == Action::Tool(self.tool);
             let hot = self.hover == Some(button) && self.enabled(button);
@@ -290,8 +319,19 @@ impl Editor {
                     }
                     q.cut_left(11.);
                     let weight = if selected || save { 600 } else { 400 };
-                    let size = if p.measure(button.label(), 13., weight) > q.w { 12. } else { 13. };
-                    text(p, button.label(), q, size, fg, Align::Left, weight);
+                    let label = if selecting && button == Action::Copy { tr("Copy image") } else { button.label() };
+                    let size = if p.measure(label, 13., weight) > q.w { 12. } else { 13. };
+                    text(p, label, q, size, fg, Align::Left, weight);
+                }
+                Action::SelectAll | Action::CopyText => {
+                    let primary = button == Action::CopyText && self.enabled(button);
+                    let bg = if primary { c.accent } else { c.card };
+                    p.fill(r, ROW_RADIUS, if hot { bg.mix(c.text, 0.13) } else { bg });
+                    let col = if primary { c.on_accent } else { fg };
+                    text(p, button.label(), r, 13., col, Align::Center, 600);
+                    if self.keyboard == Some(button) {
+                        p.stroke(r.inset(3., 3.), 9., 1.5, col);
+                    }
                 }
                 Action::Ink(i) => {
                     let radius = (r.w * 0.5 - 4.).clamp(5., 9.);
@@ -324,10 +364,20 @@ impl Editor {
         }
         let hint = if let Some(note) = self.notice {
             note.into()
+        } else if selecting && self.reading.busy() {
+            tr("Recognising text…").into()
+        } else if let Some(issue) = self.reading.issue.filter(|_| selecting) {
+            issue.into()
         } else if let Some(b) = self.keyboard.or(self.hover) {
-            b.hint()
+            if selecting && b == Action::Copy {
+                tr("Copy image").into()
+            } else {
+                b.hint()
+            }
         } else {
             match self.tool {
+                Tool::SelectText if self.reading.selection.active() => tr("Ctrl + C to copy the selection. Esc to clear.").into(),
+                Tool::SelectText => tr("Click a word or drag to select text. Ctrl + A selects all.").into(),
                 Tool::Text => tr("Click the image to type. Enter applies the text.").into(),
                 Tool::Crop => tr("Drag to crop. Esc cancels the selection.").into(),
                 Tool::Mosaic => tr("Drag over the area to pixelate.").into(),

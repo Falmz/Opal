@@ -30,13 +30,16 @@ fn engines(lang: Lang) -> Result<Vec<OcrEngine>> {
     Ok(engines)
 }
 
+/// A recognized token, in source image pixels measured from the upper left.
 #[derive(Clone, Debug)]
-struct Word {
-    text: String,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+pub struct Word {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Before this token in reading order: no gap, a space, or CRLF.
+    pub separator: &'static str,
 }
 impl Word {
     fn right(&self) -> f32 {
@@ -59,7 +62,7 @@ fn recognize(engine: &OcrEngine, bitmap: &SoftwareBitmap, frame: &prepare::Frame
                 continue;
             }
             let b = word.BoundingRect()?;
-            words.push(Word { text, x: (b.X - pad) / scale, y: (b.Y - pad) / scale, w: b.Width / scale, h: b.Height / scale });
+            words.push(Word { text, separator: "", x: (b.X - pad) / scale, y: (b.Y - pad) / scale, w: b.Width / scale, h: b.Height / scale });
         }
     }
     Ok(words)
@@ -98,22 +101,68 @@ fn rows(mut words: Vec<Word>) -> Vec<Row> {
     out
 }
 
+fn gap(prev: &Word, w: &Word) -> &'static str {
+    let close = w.x - prev.right() < 0.22 * w.h.max(prev.h);
+    let delimiter = w.text.starts_with([',', '.', ':', '!', '?', ';', ')', ']', '}', '»']) || prev.text.ends_with(['(', '[', '{', '«']);
+    let glued = close && (w.text.starts_with(['/', '@', '\\', '-']) || prev.text.ends_with(['/', '@', '\\', '.', '-']));
+    let drive = prev.text.len() == 2 && prev.text.starts_with(|c: char| c.is_ascii_alphabetic()) && prev.text.ends_with(':') && w.text.starts_with('\\');
+    if delimiter || glued || drive {
+        ""
+    } else {
+        " "
+    }
+}
+
+// Candidate groups have not been assigned their final line breaks yet.
 fn join(words: &[Word]) -> String {
     let mut s = String::new();
     for (i, w) in words.iter().enumerate() {
         if i > 0 {
-            let prev = &words[i - 1];
-            let close = w.x - prev.right() < 0.22 * w.h.max(prev.h);
-            let delimiter = w.text.starts_with([',', '.', ':', '!', '?', ';', ')', ']', '}', '»']) || prev.text.ends_with(['(', '[', '{', '«']);
-            let glued = close && (w.text.starts_with(['/', '@', '\\', '-']) || prev.text.ends_with(['/', '@', '\\', '.', '-']));
-            let drive = prev.text.len() == 2 && prev.text.starts_with(|c: char| c.is_ascii_alphabetic()) && prev.text.ends_with(':') && w.text.starts_with('\\');
-            if !delimiter && !glued && !drive {
-                s.push(' ');
-            }
+            s.push_str(gap(&words[i - 1], w));
         }
         s.push_str(&w.text);
     }
     s
+}
+
+/// Assembly for a complete image or a contiguous selection. Never copy
+/// whitespace belonging to the unselected word before the selection.
+pub fn words_text(words: &[Word]) -> String {
+    let mut s = String::new();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            s.push_str(w.separator);
+        }
+        s.push_str(&w.text);
+    }
+    s
+}
+
+fn reading_order(words: Vec<Word>, width: f32, height: f32) -> Vec<Word> {
+    let mut out = Vec::with_capacity(words.len());
+    for mut row in rows(words) {
+        // Compute spacing before clipping. The OCR engine may extend
+        // a box slightly into the border added for tightly cropped text.
+        for i in 0..row.words.len() {
+            row.words[i].separator = if i > 0 {
+                gap(&row.words[i - 1], &row.words[i])
+            } else if out.is_empty() {
+                ""
+            } else {
+                "\r\n"
+            };
+        }
+        for mut w in row.words {
+            let right = w.right().clamp(0., width);
+            let bottom = (w.y + w.h).clamp(0., height);
+            w.x = w.x.clamp(0., width);
+            w.y = w.y.clamp(0., height);
+            w.w = right - w.x;
+            w.h = bottom - w.y;
+            out.push(w);
+        }
+    }
+    out
 }
 
 fn score(text: &str, lex: &Engine) -> i32 {
@@ -176,15 +225,15 @@ fn score(text: &str, lex: &Engine) -> i32 {
 /// Compare groups of overlapping words. The two languages need not split a
 /// URL, a number, or a hyphenated word into the same number of boxes.
 fn merge(a: &[Word], b: &[Word], lex: &Engine) -> Vec<Word> {
-    // Only use line context to disambiguate isolated letters (a/а,
-    // o/о). Long words, including application names, stand on their own.
+    // Only use line context to disambiguate very short tokens (a/а,
+    // on/оп). Long words, including application names, stand on their own.
     let latin_line = [a, b].into_iter().all(|line| {
         let letters = line.iter().flat_map(|w| w.text.chars()).filter(|c| c.is_alphabetic());
         letters.clone().filter(char::is_ascii_alphabetic).count() * 2 > letters.count()
     });
     let rank = |s: &str| {
-        let isolated = s.chars().count() == 1 && s.starts_with(char::is_alphabetic);
-        score(s, lex) + if isolated && s.is_ascii() == latin_line { 8 } else { 0 }
+        let short = s.chars().count() <= 2 && s.chars().all(char::is_alphabetic);
+        score(s, lex) + if short && s.is_ascii() == latin_line { 8 } else { 0 }
     };
     let mut result = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -289,6 +338,12 @@ fn tiles(length: u32, limit: u32, margin: u32) -> Vec<Tile> {
 
 /// Local recognition only. No clipboard operations, disk or network I/O.
 pub fn text(p: &Pixels, lang: Lang) -> Result<String> {
+    Ok(words_text(&recognize_text(p, lang)?))
+}
+
+/// Words in the same reading order as text(), with boxes relative to the
+/// original image, independent of OCR tiling, padding and magnification.
+pub fn recognize_text(p: &Pixels, lang: Lang) -> Result<Vec<Word>> {
     if !valid(p) {
         return Err(E_INVALIDARG.into());
     }
@@ -334,7 +389,7 @@ pub fn text(p: &Pixels, lang: Lang) -> Result<String> {
             }
         }
     }
-    Ok(rows(all).into_iter().map(|row| join(&row.words)).collect::<Vec<_>>().join("\r\n"))
+    Ok(reading_order(all, p.w as f32, p.h as f32))
 }
 
 #[cfg(test)]
@@ -342,7 +397,34 @@ mod tests {
     use super::*;
 
     fn word(text: &str, x: f32, y: f32, width: f32) -> Word {
-        Word { text: text.into(), x, y, w: width, h: 14. }
+        Word { text: text.into(), x, y, w: width, h: 14., separator: "" }
+    }
+
+    #[test]
+    fn whole_image_and_partial_copies_keep_the_same_gaps_and_line_breaks() {
+        let words = reading_order(vec![word("example.org", 40., 32., 80.), word(",", 42., 4., 6.), word("Мир", 60., 4., 25.), word("https://", 0., 32., 39.), word("Привет", 0., 4., 40.)], 130., 52.);
+        assert_eq!(words_text(&words), "Привет, Мир\r\nhttps://example.org");
+        assert_eq!(words_text(&words[2..4]), "Мир\r\nhttps://");
+        assert_eq!(words_text(&words[3..]), "https://example.org");
+        assert_eq!(words_text(&[]), "");
+        assert_eq!(words.iter().map(|w| w.separator).collect::<Vec<_>>(), ["", "", " ", "\r\n", ""]);
+    }
+
+    #[test]
+    fn padding_never_expands_highlights_beyond_the_image() {
+        let words = reading_order(vec![word("A", -2., -1., 12.), word("B", 80., 30., 24.)], 100., 40.);
+        let (a, b) = (&words[0], &words[1]);
+        assert_eq!((a.x, a.y, a.w, a.h), (0., 0., 10., 13.));
+        assert_eq!((b.x, b.y, b.w, b.h), (80., 30., 20., 10.));
+    }
+
+    #[test]
+    fn choose_short_words_in_the_context_of_the_line() {
+        let a = [word("Meet", 0., 0., 36.), word("оп", 46., 0., 20.), word("Friday", 76., 0., 50.)];
+        let b = [word("Meet", 0., 0., 36.), word("on", 46., 0., 20.), word("Friday", 76., 0., 50.)];
+        let lex = Engine::default();
+        assert_eq!(join(&merge(&a, &b, &lex)), "Meet on Friday");
+        assert_eq!(join(&merge(&b, &a, &lex)), "Meet on Friday");
     }
 
     #[test]

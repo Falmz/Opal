@@ -1,7 +1,7 @@
 //! A resizable window with an Opal title bar, a composition surface and a
 //! native text field. Dispatch interactions in the STA message loop so
 //! modal file dialogs never re-enter a mutable Rust callback.
-use super::{files, view::Layout, Action, Drag, Editor, Point, Source, Tool, TOOLS, XY};
+use super::{files, reading, view::Layout, Action, Drag, Editor, Point, Source, Tool, TOOLS, XY};
 use smooth_compose::{Gfx, Layer};
 use smooth_core::{color::Palette, i18n::tr};
 use smooth_platform::clipboard::{self, Clip};
@@ -277,13 +277,15 @@ enum Response {
     Redraw,
     Quit,
 }
-fn keys(k: VIRTUAL_KEY) -> Option<Action> {
-    if held(VK_CONTROL) {
+fn keys(k: VIRTUAL_KEY, tool: Tool, ctrl: bool, shift: bool) -> Option<Action> {
+    if ctrl {
         return Some(match k {
             VK_O => Action::Open,
             VK_S => Action::Save,
+            VK_C if tool == Tool::SelectText => Action::CopyText,
+            VK_A if tool == Tool::SelectText => Action::SelectAll,
             VK_C => Action::Copy,
-            VK_Z if held(VK_SHIFT) => Action::Redo,
+            VK_Z if shift => Action::Redo,
             VK_Z => Action::Undo,
             VK_Y => Action::Redo,
             VK_R => Action::Rotate,
@@ -346,6 +348,16 @@ impl Editor {
             _ => false,
         }
     }
+    fn copy_data(&self, action: Action) -> Option<Clip> {
+        match action {
+            Action::CopyText if self.enabled(action) => {
+                let text = self.reading.selected();
+                (!text.is_empty()).then_some(Clip::Text(text))
+            }
+            Action::Copy => Some(Clip::Image(self.doc.pixels().clone())),
+            _ => None,
+        }
+    }
     fn act(&mut self, h: HWND, action: Action, layout: &Layout) {
         if !self.enabled(action) {
             return;
@@ -364,18 +376,28 @@ impl Editor {
             Action::Save => {
                 self.save(h);
             }
-            Action::Copy => {
-                let image = Clip::Image(self.doc.pixels().clone());
-                self.notice = Some(if clipboard::write(h.0 as isize, &image) { tr("Copied to clipboard") } else { tr("Could not copy to the clipboard") });
+            Action::SelectAll => self.reading.select_all(),
+            Action::Copy | Action::CopyText => {
+                let Some(clip) = self.copy_data(action) else {
+                    return;
+                };
+                self.notice = Some(if clipboard::write(h.0 as isize, &clip) { tr("Copied to clipboard") } else { tr("Could not copy to the clipboard") });
             }
-            Action::Undo | Action::Redo | Action::Rotate => self.history(action),
+            Action::Undo | Action::Redo | Action::Rotate => {
+                self.history(action);
+                self.request_reading(h);
+            }
             Action::Fit => self.reset_view(),
             Action::ZoomIn | Action::ZoomOut => self.zoom_at(layout.canvas, layout.canvas.center_point(), if action == Action::ZoomIn { 1.25 } else { 0.8 }),
             Action::Tool(t) => {
                 if t == Tool::Marker && self.tool != t {
                     self.ink = 2;
                 }
+                if t != self.tool {
+                    self.reading.clear();
+                }
                 self.tool = t;
+                self.request_reading(h);
             }
             Action::Ink(i) => self.ink = i,
             Action::Width(i) => self.width = i,
@@ -408,6 +430,10 @@ impl Editor {
             if k == VK_S {
                 self.save(h);
             }
+            return Ok(Redraw);
+        }
+        if m == reading::READY {
+            self.finish_reading(h);
             return Ok(Redraw);
         }
         if !matches!(m, CLOSE | RESIZE | LOST | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_KEYDOWN | WM_MOUSEWHEEL | WM_RBUTTONDOWN) {
@@ -457,7 +483,7 @@ impl Editor {
                 } else if self.drag.as_ref().is_some_and(|d| d.pan.is_some()) || held(VK_SPACE) {
                     IDC_SIZEALL
                 } else if on_photo {
-                    if self.tool == Tool::Text {
+                    if matches!(self.tool, Tool::Text | Tool::SelectText) {
                         IDC_IBEAM
                     } else {
                         IDC_CROSS
@@ -506,7 +532,17 @@ impl Editor {
                 } else if canvas.contains(xy.0, xy.1) {
                     let pan = m == WM_MBUTTONDOWN || held(VK_SPACE);
                     let pt = self.image_point(frame, xy);
-                    if !pan && self.tool == Tool::Text {
+                    if !pan && self.tool == Tool::SelectText {
+                        self.reading.clear();
+                        if on_photo && !self.reading.words.is_empty() {
+                            let at = self.reading_point(frame, xy);
+                            self.reading.selection.start(&self.reading.words, at);
+                            self.drag = Some(Drag { points: Vec::new(), pan: None });
+                            unsafe {
+                                let _ = SetCapture(h);
+                            }
+                        }
+                    } else if !pan && self.tool == Tool::Text {
                         if on_photo && !typing {
                             *input = Some(Input::new(h, pt, xy, &layout, s)?);
                         }
@@ -532,7 +568,7 @@ impl Editor {
                 self.move_drag(canvas, xy);
                 if let Some(d) = self.drag.take() {
                     release(h);
-                    if d.pan.is_none() && (d.points.len() > 1 || matches!(self.tool, Tool::Pen | Tool::Marker)) {
+                    if self.tool != Tool::SelectText && d.pan.is_none() && (d.points.len() > 1 || matches!(self.tool, Tool::Pen | Tool::Marker)) {
                         self.apply(&d.points, "");
                     }
                 }
@@ -550,6 +586,12 @@ impl Editor {
                 if k == VK_ESCAPE {
                     if std::mem::take(&mut self.close_pressed) || self.drag.take().is_some() {
                         release(h);
+                        if self.tool == Tool::SelectText {
+                            self.reading.clear();
+                        }
+                    } else if self.tool == Tool::SelectText && self.reading.has_selection() {
+                        self.reading.clear();
+                        self.notice = None;
                     } else if self.confirm(h) {
                         return Ok(Quit);
                     }
@@ -562,7 +604,7 @@ impl Editor {
                     let next = if held(VK_SHIFT) { (pos.unwrap_or(0) + n - 1) % n } else { pos.map_or(0, |i| (i + 1) % n) };
                     self.keyboard = Some(controls[next]);
                     self.notice = None;
-                } else if let Some(a) = if k == VK_RETURN { self.keyboard } else { keys(k) } {
+                } else if let Some(a) = if k == VK_RETURN { self.keyboard } else { keys(k, self.tool, held(VK_CONTROL), held(VK_SHIFT)) } {
                     self.act(h, a, &layout);
                 } else {
                     return Ok(Pass);
@@ -615,6 +657,106 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn copy_commands_keep_image_and_recognised_text_separate() {
+        assert_eq!(keys(VK_9, Tool::Pen, false, false), Some(Action::Tool(Tool::SelectText)));
+        assert_eq!(keys(VK_A, Tool::SelectText, true, false), Some(Action::SelectAll));
+        assert_eq!(keys(VK_A, Tool::Pen, true, false), None);
+        assert_eq!(keys(VK_C, Tool::SelectText, true, false), Some(Action::CopyText));
+        assert_eq!(keys(VK_C, Tool::Text, true, false), Some(Action::Copy));
+        let mut e = Editor::new(sample(), None, default_palette(true));
+        e.tool = Tool::SelectText;
+        assert!(!e.enabled(Action::CopyText));
+        assert_eq!(e.copy_data(Action::CopyText), None);
+        assert_eq!(e.copy_data(Action::Copy), Some(Clip::Image(sample())));
+    }
+
+    #[test]
+    fn select_in_a_hidden_editor_without_touching_the_system_clipboard() -> Result<()> {
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)?;
+        }
+        let _apt = Apartment;
+        use windows::{Globalization::Language, Media::Ocr::OcrEngine};
+        let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
+        if !OcrEngine::IsLanguageSupported(&lang)? {
+            return Ok(());
+        }
+        let win = Window::new(true)?;
+        let h = win.0;
+        let (w, height, s) = client(h)?;
+        let l = Layout::new(w, height, Tool::SelectText);
+        let mut e = Editor::new(sample(), None, default_palette(true));
+        assert!(e.doc.apply(Tool::Text, &[(25, 35)], 0, 29, "Hello world"));
+        assert!(e.doc.apply(Tool::Text, &[(25, 95)], 0, 29, "Open file"));
+        e.doc.mark_saved();
+        let original = e.doc.pixels().clone();
+        let wait = |e: &mut Editor| -> Result<()> {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while e.reading.busy() {
+                assert!(std::time::Instant::now() < end, "recognition timed out");
+                let mut m = MSG::default();
+                if unsafe { PeekMessageW(&mut m, Some(h), reading::READY, reading::READY, PM_REMOVE) }.as_bool() {
+                    e.event(h, &m, &mut None)?;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            Ok(())
+        };
+        e.act(h, Action::Tool(Tool::SelectText), &l);
+        assert!(e.reading.busy());
+        e.act(h, Action::SelectAll, &l);
+        wait(&mut e)?;
+        let all = e.reading.selected();
+        assert_eq!(all.to_lowercase(), "hello world\r\nopen file");
+        assert_eq!(e.copy_data(Action::CopyText), Some(Clip::Text(all.clone())));
+        let xy = |e: &Editor, index: usize, portion: f32| {
+            let word = &e.reading.words[index];
+            let frame = e.frame(l.canvas);
+            let k = frame.w / e.doc.pixels().w as f32;
+            (frame.x + (word.x + word.w * portion) * k, frame.y + (word.y + word.h * 0.5) * k)
+        };
+        let send = |e: &mut Editor, message: u32, (x, y): XY| -> Result<()> {
+            let m = MSG { hwnd: h, message, lParam: LPARAM((x * s).round() as isize | (((y * s).round() as isize) << 16)), ..Default::default() };
+            e.event(h, &m, &mut None)?;
+            Ok(())
+        };
+        e.zoom_at(l.canvas, xy(&e, 1, 0.5), 1.25);
+        e.pan.0 -= 12.;
+        e.bound_pan(l.canvas);
+        let word = xy(&e, 1, 0.5);
+        send(&mut e, WM_LBUTTONDOWN, word)?;
+        send(&mut e, WM_LBUTTONUP, word)?;
+        assert_eq!(e.reading.selected().to_lowercase(), "world");
+        let (a, b) = (xy(&e, 1, 0.05), xy(&e, 2, 0.95));
+        for (from, to) in [(a, b), (b, a)] {
+            send(&mut e, WM_LBUTTONDOWN, from)?;
+            send(&mut e, WM_MOUSEMOVE, to)?;
+            send(&mut e, WM_LBUTTONUP, to)?;
+            assert_eq!(e.reading.selected().to_lowercase(), "world\r\nopen");
+        }
+        let esc = MSG { hwnd: h, message: WM_KEYDOWN, wParam: WPARAM(VK_ESCAPE.0 as usize), ..Default::default() };
+        assert!(e.event(h, &esc, &mut None)? == Response::Redraw);
+        assert!(!e.enabled(Action::CopyText));
+        assert!(!e.doc.dirty());
+        assert_eq!(e.doc.pixels(), &original);
+        e.act(h, Action::Tool(Tool::Crop), &l);
+        e.apply(&[(0, 0), (335, 85)], "");
+        assert!(e.reading.words.is_empty());
+        e.act(h, Action::Tool(Tool::SelectText), &l);
+        e.act(h, Action::SelectAll, &l);
+        wait(&mut e)?;
+        assert_eq!(e.reading.selected().to_lowercase(), "hello world");
+        e.act(h, Action::Undo, &l);
+        e.act(h, Action::Redo, &l);
+        e.act(h, Action::SelectAll, &l);
+        wait(&mut e)?;
+        assert_eq!(e.reading.selected().to_lowercase(), "hello world");
+        assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+        Ok(())
+    }
+
     #[test]
     fn zoom_keeps_the_pixel_under_the_pointer_and_clips_to_the_photo() {
         let mut e = Editor::new(sample(), None, default_palette(true));

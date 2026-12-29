@@ -47,9 +47,9 @@ pub fn run(args: &[String]) -> Result<()> {
         });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        if name == "editor" {
+        if matches!(name, "editor" | "editor-text") {
             let path = args.get(1).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
-            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale);
+            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, name == "editor-text");
         }
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let style = match val("icons") {

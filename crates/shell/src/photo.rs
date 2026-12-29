@@ -3,6 +3,8 @@
 mod files;
 mod gesture;
 mod model;
+mod reading;
+mod selection;
 mod view;
 mod window;
 
@@ -74,7 +76,7 @@ fn default_palette(dark: bool) -> Palette {
 }
 
 const COLOURS: [u32; 9] = [0xff535c, 0xff993d, 0xffd23e, 0x3cd799, 0x31bfea, 0x4777ff, 0xac7aff, 0xffffff, 0x17191e];
-const TOOLS: [Tool; 8] = [Tool::Pen, Tool::Marker, Tool::Arrow, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Mosaic, Tool::Crop];
+const TOOLS: [Tool; 9] = [Tool::Pen, Tool::Marker, Tool::Arrow, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Mosaic, Tool::Crop, Tool::SelectText];
 const SIZES: [u32; 4] = [2, 4, 8, 14];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +84,8 @@ enum Action {
     Open,
     Save,
     Copy,
+    SelectAll,
+    CopyText,
     Undo,
     Redo,
     Rotate,
@@ -100,6 +104,7 @@ struct Drag {
 }
 struct Editor {
     doc: Document,
+    reading: reading::Reading,
     path: Option<String>,
     bitmap: Option<Rc<Bitmap>>,
     transparent: bool,
@@ -120,6 +125,7 @@ impl Editor {
         Self {
             transparent: p.bgra.as_chunks::<4>().0.iter().any(|v| v[3] != 255),
             doc: Document::new(p),
+            reading: reading::Reading::default(),
             path,
             bitmap: None,
             pal,
@@ -146,6 +152,8 @@ impl Editor {
     }
     fn enabled(&self, a: Action) -> bool {
         match a {
+            Action::SelectAll => self.tool == Tool::SelectText && (self.reading.busy() || !self.reading.words.is_empty()),
+            Action::CopyText => self.tool == Tool::SelectText && self.reading.selection.active(),
             Action::Undo => self.doc.can_undo(),
             Action::Redo => self.doc.can_redo(),
             Action::ZoomIn => self.zoom < 16.,
@@ -166,6 +174,7 @@ impl Editor {
         self.pan = (0., 0.);
     }
     fn changed(&mut self) {
+        self.reading.invalidate();
         self.bitmap = None;
         self.notice = None;
     }
@@ -218,7 +227,13 @@ impl Editor {
         self.pan = (r.cx() - canvas.cx(), r.cy() - canvas.cy());
     }
     fn move_drag(&mut self, canvas: Rect, pos: XY) {
-        let pt = self.image_point(self.frame(canvas), pos);
+        let frame = self.frame(canvas);
+        if self.tool == Tool::SelectText && self.drag.as_ref().is_some_and(|d| d.pan.is_none()) {
+            let at = self.reading_point(frame, pos);
+            self.reading.selection.extend(&self.reading.words, at);
+            return;
+        }
+        let pt = self.image_point(frame, pos);
         let Some(d) = &mut self.drag else { return };
         if let Some(last) = d.pan {
             d.pan = Some(pos);
@@ -236,7 +251,7 @@ impl Editor {
     }
 }
 /// Render the actual editor to a PNG for release documentation.
-pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32) -> Result<()> {
+pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32, select_text: bool) -> Result<()> {
     if !(0.5..=3.).contains(&scale) {
         return Err(E_INVALIDARG.into());
     }
@@ -244,8 +259,13 @@ pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32)
     let (w, h) = ((1080. * scale) as u32, (720. * scale) as u32);
     let p = e.doc.pixels();
     let (x, y) = (p.w as i32, p.h as i32);
-    e.tool = Tool::Arrow;
-    e.apply(&[(x * 6 / 10, y / 4), (x * 4 / 10, y * 33 / 100)], "");
+    if select_text {
+        e.tool = Tool::SelectText;
+        e.reading.preview(p.clone());
+    } else {
+        e.tool = Tool::Arrow;
+        e.apply(&[(x * 6 / 10, y / 4), (x * 4 / 10, y * 33 / 100)], "");
+    }
     let bgra = gfx.offscreen(w, h, scale, |p| e.paint(p, scale))?;
     image::save_png(Path::new(out), &Pixels { w, h, bgra })
 }
