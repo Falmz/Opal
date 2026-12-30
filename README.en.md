@@ -59,7 +59,10 @@ Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to 
 - **Text from screen** copies text from a selection and keeps line breaks. Opal enlarges small print, adjusts contrast and compares results across languages. Recognition runs locally. For mixed Russian and English text, check that Windows OCR is installed for both languages.
   To read a file, run `.\Opal.exe --ocr "screenshot.png" en`. The command writes UTF-8 text to standard output and leaves the clipboard untouched. The optional last argument sets the preferred language (`ru`, `en`, `pl`). It defaults to the interface language.
 - **QR code** copies the contents of a selected code. Links stay closed. **Colour picker** copies the colour of a pixel.
-- **Screen recording** lets you select an area and choose no sound, computer audio, or computer audio with the microphone. A floating timer includes **Stop recording**. The MP4 is saved under **Videos → Opal**.
+- **Screen recording**. Select an area and choose 20, 30, 60 or 120 FPS. Show the cursor and highlight clicks independently. Each recording starts muted unless you select computer audio or computer audio with the microphone.
+  - Choose Economy, Standard, High or a manual bitrate from 1 to 100 Mbps. Auto uses hardware H.264 encoding when available. The floating controls show the active GPU or CPU encoder. Actual frame rate depends on the area size, system load and hardware.
+  - **Pause** suspends video and sound. **Resume** continues in the same file. Stop to save the MP4 under **Videos → Opal**.
+  - Choose **Trim** and adjust the start and end using frame previews or enter exact times. **Save a copy** writes another MP4 next to the original. To reopen the trimmer later, run `Opal.exe --trim "path to file.mp4"`.
 
 <p align="center"><img src="docs/images/screen-tools-en.png" width="390" alt="Six tools in the Screenshot menu"></p>
 

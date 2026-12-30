@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, E_POINTER};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
-const RATE: u32 = 48_000;
+const RATE: u32 = super::SAMPLES;
 const CHANNELS: usize = 2;
 const FORMAT: WAVEFORMATEX =
     WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: CHANNELS as u16, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
@@ -22,6 +22,28 @@ impl Sound {
         let system = Stream::open(&devices, eRender)?;
         let microphone = if mic { Some(Stream::open(&devices, eCapture)?) } else { None };
         Ok(Self { system, microphone })
+    }
+
+    /// Stop both clients and discard the device buffers and queued packet
+    /// tails. No samples from the break should be audible after resuming.
+    pub(super) fn pause(&mut self) -> Result<()> {
+        for stream in self.microphone.iter_mut().chain([&mut self.system]) {
+            unsafe {
+                stream.client.Stop()?;
+                stream.client.Reset()?;
+            }
+            stream.pending.clear();
+        }
+        Ok(())
+    }
+
+    pub(super) fn resume(&mut self) -> Result<()> {
+        for stream in self.microphone.iter().chain([&self.system]) {
+            unsafe {
+                stream.client.Start()?;
+            }
+        }
+        Ok(())
     }
 
     /// Interleaved 16-bit stereo. The video timeline determines the number of frames.

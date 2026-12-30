@@ -18,7 +18,9 @@ smooth-motion.workspace = true
 smooth-compose.workspace = true
 smooth-platform.workspace = true
 serde_json.workspace = true
-windows = { workspace = true, features = ["Win32_Media_MediaFoundation"] }
+windows = { workspace = true, features = [
+    "Win32_Media_MediaFoundation", "Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Media_Core"
+] }
 windows-core.workspace = true
 windows-numerics.workspace = true
 

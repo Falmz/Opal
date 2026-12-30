@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.22
+
+### Русский
+
+**Запись экрана теперь можно поставить на паузу, а после остановки оставить только нужный фрагмент.**
+
+- В быстрых настройках откройте «Снимок» → «Запись экрана», выделите область и выберите 20, 30, 60 или 120 кадров/с. Курсор и подсветка щелчков включаются отдельно.
+- Выберите один из трёх уровней качества или укажите битрейт от 1 до 100 Мбит/с. При доступном аппаратном кодировании Opal использует GPU. На панели видно, какой кодировщик работает. Фактическая частота зависит от компьютера и размера области.
+- Пауза останавливает и видео, и звук. После продолжения запись идёт в тот же MP4. Для каждой новой записи звук нужно включить отдельно.
+- После остановки нажмите «Обрезать». По двум кадрам предпросмотра выберите начало и конец и сохраните копию. Исходный файл останется в «Видео → Opal».
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.22/Opal.exe).
+
+### English
+
+**Pause a screen recording and keep just the part you need when you stop.**
+
+- In Quick settings, choose Screenshot → Screen recording, select an area and choose 20, 30, 60 or 120 FPS. Toggle the cursor and click highlights independently.
+- Pick one of three quality presets or set a bitrate from 1 to 100 Mbps. Opal can use hardware H.264 encoding. The toolbar shows the active GPU or CPU encoder. Actual FPS depends on the system and area size.
+- Pause stops both video and audio. Resume continues in the same MP4. Sound is opt-in for each recording.
+- After stopping, choose Trim. Preview both ends, set the time range and save a copy. The original stays in Videos → Opal.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.22/Opal.exe).
+
 ## 0.7.21
 
 ### Русский

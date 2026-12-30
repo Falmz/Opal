@@ -1,7 +1,16 @@
 //! Record only after a visible action. This worker owns the encoder, audio
 //! clients and stop window, and never redirects the user's sound devices.
 mod controls;
+mod diagnostic;
+mod encode;
+mod grab;
 mod sound;
+mod timeline;
+mod trim;
+pub use diagnostic::check;
+use encode::{Encoder, Media};
+use timeline::{Due, Timeline};
+
 use smooth_core::i18n::russian;
 use smooth_platform::{screen, util};
 use std::{
@@ -16,7 +25,6 @@ use windows::{
     core::*,
     Win32::{
         Foundation::*,
-        Media::MediaFoundation::*,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -25,9 +33,15 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static EXITING: AtomicBool = AtomicBool::new(false);
 static WRITING: Mutex<bool> = Mutex::new(false);
 static FINISHED: Condvar = Condvar::new();
-const FPS: u32 = 20;
 const SECOND: i64 = 10_000_000;
 const SAMPLES: u32 = 48_000;
+
+pub fn open_trim(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        return Err(Error::from_hresult(E_INVALIDARG));
+    }
+    trim::open(&std::path::absolute(path)?)
+}
 
 fn caption(ru: &'static str, en: &'static str) -> &'static str {
     if russian() {
@@ -54,8 +68,6 @@ pub fn start() {
         return;
     }
     let result = record();
-    *WRITING.lock().unwrap() = false;
-    FINISHED.notify_all();
     BUSY.store(false, Ordering::Release);
     if EXITING.load(Ordering::Acquire) {
         return;
@@ -76,109 +88,61 @@ fn destination() -> Result<PathBuf> {
     Ok(dir.join(format!("Opal-{time}.mp4")))
 }
 
-struct Media;
-impl Media {
-    fn new() -> Result<Self> {
-        unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        }
-        Ok(Self)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Options {
+    audio: u8,
+    fps: u32,
+    quality: u8,
+    mbps: u32,
+    cursor: bool,
+    clicks: bool,
+    hardware: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { audio: 1, fps: 30, quality: 1, mbps: 10, cursor: true, clicks: false, hardware: true }
     }
 }
-impl Drop for Media {
+
+impl Options {
+    fn bitrate(self, width: u32, height: u32) -> u32 {
+        // Bits per pixel per second at 30 fps. Motion needs additional
+        // bandwidth at high frame rates, but adjacent frames are more alike.
+        let density = match self.quality {
+            0 => 2,
+            2 => 8,
+            3 => return self.mbps.clamp(1, 100) * 1_000_000,
+            _ => 4,
+        };
+        let scale = match self.fps {
+            20 => 8,
+            60 => 15,
+            120 => 25,
+            _ => 10,
+        };
+        (width as u64 * height as u64 * density * scale / 10).clamp(density * 250_000, 100_000_000) as u32
+    }
+}
+
+/// True only while we own a sink. Don't hold up shutdown for the saved-file
+/// dialog. The regular updater also respects BUSY while the trimmer is open.
+struct Writing;
+impl Writing {
+    fn start() -> Option<Self> {
+        let mut writing = WRITING.lock().unwrap();
+        if EXITING.load(Ordering::Acquire) {
+            return None;
+        }
+        *writing = true;
+        Some(Self)
+    }
+}
+
+impl Drop for Writing {
     fn drop(&mut self) {
-        unsafe {
-            let _ = MFShutdown();
-        }
-    }
-}
-
-struct Encoder {
-    writer: IMFSinkWriter,
-    video: u32,
-    audio: Option<u32>,
-    bytes: usize,
-}
-
-fn pair(a: u32, b: u32) -> u64 {
-    ((a as u64) << 32) | b as u64
-}
-impl Encoder {
-    fn new(path: &Path, w: u32, h: u32, sound: bool) -> Result<Self> {
-        if w < 32 || h < 32 || !w.is_multiple_of(2) || !h.is_multiple_of(2) || w > 8192 || h > 8192 {
-            return Err(Error::from_hresult(E_INVALIDARG));
-        }
-        unsafe {
-            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None)?;
-            let video_type = |format: &GUID| -> Result<IMFMediaType> {
-                let t = MFCreateMediaType()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                t.SetGUID(&MF_MT_SUBTYPE, format)?;
-                t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                t.SetUINT64(&MF_MT_FRAME_SIZE, pair(w, h))?;
-                t.SetUINT64(&MF_MT_FRAME_RATE, pair(FPS, 1))?;
-                t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
-                Ok(t)
-            };
-            let target = video_type(&MFVideoFormat_H264)?;
-            target.SetUINT32(&MF_MT_AVG_BITRATE, (w * h * 3).clamp(900000, 18000000))?;
-            let video = writer.AddStream(&target)?;
-            let source = video_type(&MFVideoFormat_RGB32)?;
-            source.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4)?;
-            writer.SetInputMediaType(video, &source, None)?;
-            let audio = if sound {
-                let audio_type = |format: &GUID, rate: u32| -> Result<IMFMediaType> {
-                    let t = MFCreateMediaType()?;
-                    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                    t.SetGUID(&MF_MT_SUBTYPE, format)?;
-                    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                    t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                    t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLES)?;
-                    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate)?;
-                    Ok(t)
-                };
-                let aac = audio_type(&MFAudioFormat_AAC, 16000)?;
-                let track = writer.AddStream(&aac)?;
-                let pcm = audio_type(&MFAudioFormat_PCM, SAMPLES * 4)?;
-                pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-                writer.SetInputMediaType(track, &pcm, None)?;
-                Some(track)
-            } else {
-                None
-            };
-            writer.BeginWriting()?;
-            Ok(Self { writer, video, audio, bytes: (w * h * 4) as usize })
-        }
-    }
-    fn write(&self, id: u32, data: &[u8], at: i64, duration: i64) -> Result<()> {
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
-            let mut start = std::ptr::null_mut();
-            buffer.Lock(&mut start, None, None)?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), start, data.len());
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(data.len() as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(at)?;
-            sample.SetSampleDuration(duration)?;
-            self.writer.WriteSample(id, &sample)
-        }
-    }
-    fn frame(&self, pixels: &[u8], pcm: &[i16], at: i64, duration: i64) -> Result<()> {
-        if self.bytes != pixels.len() {
-            return Err(Error::from_hresult(E_INVALIDARG));
-        }
-        self.write(self.video, pixels, at, duration)?;
-        if let Some(id) = self.audio {
-            // Win32 PCM is little-endian interleaved stereo.
-            let bytes = unsafe { std::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), std::mem::size_of_val(pcm)) };
-            self.write(id, bytes, at, duration)?;
-        }
-        Ok(())
-    }
-    fn finish(self) -> Result<()> {
-        unsafe { self.writer.Finalize() }
+        *WRITING.lock().unwrap() = false;
+        FINISHED.notify_all();
     }
 }
 
@@ -194,70 +158,110 @@ fn record() -> Result<()> {
     }
     area.right = area.left + w;
     area.bottom = area.top + h;
-    let Some(mode) = controls::choose()? else { return Ok(()) };
-    let _media = Media::new()?;
-    let mut bar = controls::Stop::new()?;
-    let mut audio = if mode > 1 { Some(sound::Sound::start(mode == 3)?) } else { None };
-    {
-        let mut writing = WRITING.lock().unwrap();
-        if EXITING.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        *writing = true;
-    }
+    let Some(options) = controls::choose(w as u32, h as u32)? else { return Ok(()) };
+    let Some(_writing) = Writing::start() else { return Ok(()) };
     let path = destination()?;
-    // Reserve the name before creating the sink. Only remove a file we own.
-    drop(std::fs::File::create_new(&path)?);
-    let encoder = Encoder::new(&path, w as u32, h as u32, audio.is_some()).inspect_err(|_| {
-        let _ = std::fs::remove_file(&path);
-    })?;
-    let start = Instant::now();
-    let frame = SECOND / FPS as i64;
-    let mut tick = 0;
-    let recording = (|| -> Result<()> {
-        loop {
-            if EXITING.load(Ordering::Acquire) || bar.stop(start.elapsed())? {
-                break;
+    let saved = capture(&path, area, options)?;
+    drop(_writing);
+    if saved && !EXITING.load(Ordering::Acquire) {
+        match controls::finished(&path)? {
+            controls::After::Open => util::reveal(&path.to_string_lossy()),
+            controls::After::Trim => {
+                if let Err(error) = trim::open(&path) {
+                    let text = format!("{}\n{}", caption("Не удалось обрезать видео. Исходная запись сохранена.", "Could not trim the video. Your original recording is safe."), error);
+                    unsafe {
+                        let _ = MessageBoxW(None, &HSTRING::from(text), w!("Opal"), MB_ICONWARNING | MB_OK | MB_TOPMOST);
+                    }
+                    util::reveal(&path.to_string_lossy());
+                }
             }
-            let elapsed = (start.elapsed().as_nanos() / 100) as i64;
-            if elapsed < tick * frame {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
+            controls::After::Done => {}
+        }
+    }
+    Ok(())
+}
+
+fn capture(path: &Path, area: RECT, options: Options) -> Result<bool> {
+    use controls::Command;
+    let _media = Media::new()?;
+    let w = (area.right - area.left) as u32;
+    let h = (area.bottom - area.top) as u32;
+    let mut grab = grab::Grab::new(area, options.cursor, options.clicks)?;
+    drop(std::fs::File::create_new(path)?);
+    let mut wrote = false;
+    let result = (|| -> Result<()> {
+        let encoder = Encoder::new(path, w, h, options)?;
+        let mut bar = controls::Stop::new(encoder.gpu, options.fps)?;
+        let mut audio = if options.audio > 1 { Some(sound::Sound::start(options.audio == 3)?) } else { None };
+        let mut clock = Timeline::new(Instant::now(), options.fps);
+        let recording = (|| -> Result<()> {
+            while !EXITING.load(Ordering::Acquire) {
+                match bar.poll(clock.elapsed(Instant::now()), clock.paused())? {
+                    Command::Stop => break,
+                    Command::Pause if !clock.paused() => {
+                        clock.pause(Instant::now());
+                        if let Some(audio) = &mut audio {
+                            audio.pause()?;
+                        }
+                    }
+                    Command::Resume if clock.paused() => {
+                        if let Some(audio) = &mut audio {
+                            audio.resume()?;
+                        }
+                        grab.reset_clicks();
+                        clock.resume(Instant::now());
+                    }
+                    _ => {}
+                }
+                match clock.due(Instant::now()) {
+                    Due::Interrupted => break,
+                    Due::Wait(delay) => std::thread::sleep(delay),
+                    Due::Frame(frame) => {
+                        let pixels = grab.frame()?;
+                        let pcm = match &mut audio {
+                            Some(a) => a.pull(frame.samples)?,
+                            None => Vec::new(),
+                        };
+                        encoder.frame(pixels, &pcm, frame.at, frame.duration)?;
+                        wrote = true;
+                    }
+                }
             }
-            let next = (elapsed / frame + 1).max(tick + 1);
-            let n = (next - tick) * (SAMPLES / FPS) as i64;
-            // Never allocate a backlog after sleep or a desktop switch.
-            if n > 2 * SAMPLES as i64 {
-                break;
-            }
-            let pixels = screen::capture(area)?;
-            let pcm = match &mut audio {
-                Some(a) => a.pull(n as usize)?,
-                None => Vec::new(),
-            };
-            encoder.frame(&pixels.bgra, &pcm, tick * frame, (next - tick) * frame)?;
-            tick = next;
+            Ok(())
+        })();
+        drop(audio);
+        drop(bar);
+        let finish = encoder.finish();
+        recording?;
+        if wrote {
+            finish?;
         }
         Ok(())
     })();
-    drop(audio);
-    drop(bar);
-    let finish = encoder.finish();
-    if tick == 0 {
-        let _ = std::fs::remove_file(&path);
+    // Retain recoverable footage on a device error, discard empty outputs
+    // including files created before the microphone or controls failed.
+    if !wrote {
+        let _ = std::fs::remove_file(path);
     }
-    recording?;
-    finish?;
-    if tick > 0 && !EXITING.load(Ordering::Acquire) {
-        util::reveal(&path.to_string_lossy());
-    }
-    Ok(())
+    result.map(|()| wrote)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::System::Com::*;
+    #[test]
+    fn quality_presets_scale_and_manual_bitrate_is_exact() {
+        let opts = Options::default();
+        let rate = |quality, fps| Options { quality, fps, ..opts }.bitrate(1920, 1080);
+        assert_eq!(opts.audio, 1);
+        assert!(rate(0, 30) < rate(1, 30) && rate(1, 30) < rate(2, 30));
+        assert!(rate(1, 20) < rate(1, 60) && rate(1, 60) < rate(1, 120));
+        assert_eq!(rate(3, 120), 10_000_000);
+        assert_eq!(Options { quality: 3, mbps: 101, ..opts }.bitrate(1280, 720), 100_000_000);
+        assert_eq!(Options { quality: 2, fps: 120, ..opts }.bitrate(8192, 8192), 100_000_000);
+    }
+
     #[test]
     fn encodes_synthetic_frames_with_and_without_audio() -> Result<()> {
         unsafe {
@@ -270,7 +274,9 @@ mod tests {
                 // Match the reserved output file used by the recording session.
                 drop(std::fs::File::create_new(&file)?);
                 let run = (|| -> Result<()> {
-                    let enc = Encoder::new(&file, 320, 180, audio)?;
+                    let options = Options { audio: if audio { 2 } else { 1 }, fps: 20, hardware: false, ..Default::default() };
+                    let enc = Encoder::new(&file, 320, 180, options)?;
+                    assert!(!enc.gpu);
                     for n in 0..10 {
                         let mut pixels = vec![0; 320 * 180 * 4];
                         for p in pixels[..320 * 90 * 4].as_chunks_mut::<4>().0 {

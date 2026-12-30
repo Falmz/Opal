@@ -40,6 +40,8 @@ const HELP: &str = "Opal [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --edit [image]   open the Opal image editor
+  --trim <file.mp4>    open the video trimmer
+  --video-check <new folder>   encode and trim test patterns without recording the desktop
   --ocr <image> [ru|en|pl]   read the image locally and write text to stdout
   --render batteryhub-live out.png   read device batteries once and save a preview
   --quit        end the running copy
@@ -54,6 +56,8 @@ const HELP_RU: &str = "Opal [параметр]
   без параметров   запустить Opal или открыть его настройки
   --try            пробный запуск рядом с панелью задач Windows без перехвата клавиш
   --edit [фото]    открыть редактор изображений Opal
+  --trim <файл.mp4>    открыть обрезку видео
+  --video-check <новая папка>    проверить кодирование и обрезку без записи экрана
   --ocr <фото> [ru|en|pl]   распознать текст в файле и вывести его в консоль
   --render batteryhub-live out.png   проверить заряд и сохранить снимок виджета
   --quit           закрыть работающую копию
@@ -79,9 +83,20 @@ fn main() {
         }
         return;
     }
-    if matches!(first, "--ocr" | "--render" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
+    if matches!(first, "--ocr" | "--render" | "--video-check" | "--help" | "-h" | "/?" | "--typing-credits" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    if first == "--video-check" {
+        if args.len() != 2 {
+            eprintln!("Opal --video-check <new folder>");
+            std::process::exit(2);
+        }
+        if let Err(e) = record::check(std::path::Path::new(arg(1))) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
     }
     let end = |r: windows::core::Result<()>| {
         if let Err(e) = r {
@@ -123,6 +138,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "--trim" => end(record::open_trim(std::path::Path::new(arg(1)))),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
