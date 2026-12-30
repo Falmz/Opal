@@ -353,19 +353,32 @@ pub enum Stage {
     Rest,
     Looking,
     Fetching(f32),
-    /// Downloaded and checked. The current program is still intact.
+    /// Downloaded and checked. Only automatic downloads wait for idle.
     Pending,
+    /// A manual update was downloaded but a recording or edit prevented the restart.
+    ManualPending,
     /// In place; this copy is about to end.
     Ready,
     Failed(String),
 }
 impl Update {
+    pub fn prepared(&mut self, automatic: bool) {
+        self.stage = if automatic { Stage::Pending } else { Stage::ManualPending };
+    }
+    pub fn downloaded(&self) -> bool {
+        matches!(self.stage, Stage::Pending | Stage::ManualPending)
+    }
+    /// A manual download can remain on disk indefinitely. Keep checking for
+    /// newer releases, but don't replace the offer while a transfer is running.
+    pub fn can_poll(&self) -> bool {
+        matches!(self.stage, Stage::Rest | Stage::Failed(_) | Stage::ManualPending)
+    }
     /// A version newer than this one.
     pub fn newer(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Pending | Stage::Ready)
+        self.downloaded() || matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
     }
 }
 
@@ -860,6 +873,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_automatic_downloads_wait_for_idle_but_both_can_resume_without_fetching() {
+        let mut update = Update { stage: Stage::Fetching(1.), ..Update::default() };
+        assert!(update.busy() && !update.downloaded() && !update.can_poll());
+        update.prepared(false);
+        assert_eq!(update.stage, Stage::ManualPending);
+        assert!(update.busy() && update.downloaded() && update.can_poll());
+        update.prepared(true);
+        assert_eq!(update.stage, Stage::Pending);
+        assert!(update.busy() && update.downloaded() && !update.can_poll());
+    }
     #[test]
     fn typing_practice_stays_local_with_the_service_off() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::Ru, accent: None });

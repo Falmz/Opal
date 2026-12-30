@@ -61,8 +61,9 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
         (Stage::Pending, _) => tr("Update downloaded. Waiting for the PC to be idle.").into(),
-        (_, true) => tr("You have {}").replace("{}", &own.to_string()),
+        (Stage::ManualPending, _) => tr("Update downloaded. Click Update now to continue.").into(),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
+        (_, true) => tr("You have {}").replace("{}", &own.to_string()),
         _ => tr("This is the newest version").into(),
     };
     ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
@@ -79,7 +80,7 @@ pub fn draw(ui: &mut Ui) {
         if h > 0.0 {
             ui.out.body = Some((a, h));
         }
-        if !u.busy() || u.stage == Stage::Pending {
+        if !u.busy() || u.downloaded() {
             let label = tr("All changes");
             let w = ui.p.measure(label, 13.0, 600) + 26.0;
             // The words, not the invisible button, line up with what is above.

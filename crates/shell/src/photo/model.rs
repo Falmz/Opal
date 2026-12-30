@@ -2,6 +2,8 @@
 //! the window scale. The bitmap, including its alpha, stays premultiplied BGRA.
 use smooth_platform::image::Pixels;
 use std::collections::VecDeque;
+mod objects;
+use objects::Mark;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Tool {
@@ -14,9 +16,13 @@ pub(super) enum Tool {
     Crop,
     Text,
     SelectText,
+    Move,
+    Eraser,
 }
 
 pub(super) type Point = (i32, i32);
+/// A gap between two runs of the same gesture outside the photo.
+pub(super) const BREAK: Point = (i32::MIN, i32::MIN);
 type Pos = (f32, f32);
 
 /// Bounds are inclusive, so the user can select the last row and column.
@@ -41,9 +47,12 @@ impl Area {
     fn rows(self, p: &mut Pixels) -> impl Iterator<Item = &mut [u8]> {
         p.bgra.chunks_exact_mut(p.w as usize * 4).skip(self.y as usize).take(self.h as usize).map(move |row| &mut row[self.x as usize * 4..(self.x + self.w) as usize * 4])
     }
-    fn copy(self, p: &mut Pixels) -> Pixels {
+    fn read_rows(self, p: &Pixels) -> impl Iterator<Item = &[u8]> {
+        p.bgra.chunks_exact(p.w as usize * 4).skip(self.y as usize).take(self.h as usize).map(move |row| &row[self.x as usize * 4..(self.x + self.w) as usize * 4])
+    }
+    fn copy(self, p: &Pixels) -> Pixels {
         let mut bgra = Vec::with_capacity(self.w as usize * self.h as usize * 4);
-        for row in self.rows(p) {
+        for row in self.read_rows(p) {
             bgra.extend_from_slice(row);
         }
         Pixels { w: self.w, h: self.h, bgra }
@@ -53,6 +62,7 @@ impl Area {
 // A patch swaps bytes with the document on undo and redo. No second copy is
 // kept for redo. Rotation needs no stored pixels, even on a multi-monitor shot.
 enum Change {
+    Ink(Area),
     Paint(Area, Pixels),
     Crop(Pixels, usize),
     Rotate,
@@ -62,11 +72,12 @@ impl Change {
         match self {
             Self::Paint(_, p) => p.bgra.len(),
             Self::Crop(_, cost) => *cost,
-            Self::Rotate => 0,
+            Self::Rotate | Self::Ink(_) => 0,
         }
     }
     fn swap(&mut self, p: &mut Pixels, forward: bool) {
         match self {
+            Self::Ink(_) => {}
             Self::Paint(area, patch) => {
                 for (row, other) in area.rows(p).zip(patch.bgra.chunks_exact_mut(patch.w as usize * 4)) {
                     row.swap_with_slice(other);
@@ -90,10 +101,15 @@ impl Change {
 struct Step {
     op: Change,
     revision: u64,
+    marks: Vec<Mark>,
+    bytes: usize,
 }
 
 pub(super) struct Document {
+    // Raster operations affect the base. Copy, OCR and export always read pixels().
     pixels: Pixels,
+    composite: Option<Pixels>,
+    marks: Vec<Mark>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     current: u64,
@@ -102,10 +118,10 @@ pub(super) struct Document {
 }
 impl Document {
     pub(super) fn new(p: Pixels) -> Self {
-        Self { pixels: p, undo: VecDeque::new(), redo: Vec::new(), current: 0, saved: 0, next: 1 }
+        Self { pixels: p, composite: None, marks: Vec::new(), undo: VecDeque::new(), redo: Vec::new(), current: 0, saved: 0, next: 1 }
     }
     pub(super) fn pixels(&self) -> &Pixels {
-        &self.pixels
+        self.composite.as_ref().unwrap_or(&self.pixels)
     }
     pub(super) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -121,42 +137,51 @@ impl Document {
     }
     pub(super) fn undo(&mut self) {
         if let Some(mut step) = self.undo.pop_back() {
-            step.op.swap(&mut self.pixels, false);
-            std::mem::swap(&mut self.current, &mut step.revision);
+            self.swap(&mut step, false);
             self.redo.push(step);
         }
     }
     pub(super) fn redo(&mut self) {
         if let Some(mut step) = self.redo.pop() {
-            step.op.swap(&mut self.pixels, true);
-            std::mem::swap(&mut self.current, &mut step.revision);
+            self.swap(&mut step, true);
             self.undo.push_back(step);
         }
     }
-    fn commit(&mut self, mut op: Change) {
+    fn swap(&mut self, step: &mut Step, forward: bool) {
+        step.op.swap(&mut self.pixels, forward);
+        std::mem::swap(&mut self.marks, &mut step.marks);
+        std::mem::swap(&mut self.current, &mut step.revision);
+        self.recompose(match step.op {
+            Change::Ink(area) | Change::Paint(area, _) => Some(area),
+            Change::Crop(..) | Change::Rotate => None,
+        });
+    }
+    fn commit(&mut self, op: Change, marks: Vec<Mark>) {
         self.redo.clear();
+        let cost = op.bytes() + self.history_cost(&marks);
         // Keep at least the latest edit reversible, even if one crop of a
         // very large desktop exceeds the normal history budget by itself.
-        let mut bytes = op.bytes() + self.undo.iter().map(|s| s.op.bytes()).sum::<usize>();
+        let mut bytes = cost + self.undo.iter().map(|s| s.bytes).sum::<usize>();
         while self.undo.len() >= 80 || bytes > 96 * 1024 * 1024 {
             let Some(entry) = self.undo.pop_front() else { break };
-            bytes -= entry.op.bytes();
+            bytes -= entry.bytes;
         }
-        op.swap(&mut self.pixels, true);
-        self.undo.push_back(Step { op, revision: self.current });
-        self.current = self.next;
+        let mut step = Step { op, revision: self.next, marks, bytes: cost };
+        self.swap(&mut step, true);
+        self.undo.push_back(step);
         self.next += 1;
     }
     pub(super) fn replace_patch(&mut self, x: u32, y: u32, patch: Pixels) {
         let (w, h) = (patch.w, patch.h);
         if w > 0 && h > 0 && x.checked_add(w).is_some_and(|r| r <= self.pixels.w) && y.checked_add(h).is_some_and(|b| b <= self.pixels.h) && u64::from(w) * u64::from(h) * 4 == patch.bgra.len() as u64
         {
-            self.commit(Change::Paint(Area { x, y, w, h }, patch));
+            self.paint_base(Area { x, y, w, h }, patch);
         }
     }
     pub(super) fn rotate(&mut self) {
         if self.valid() {
-            self.commit(Change::Rotate);
+            let marks = self.marks.iter().map(|mark| mark.rotate(self.pixels.h)).collect();
+            self.commit(Change::Rotate, marks);
         }
     }
     fn valid(&self) -> bool {
@@ -168,7 +193,7 @@ impl Document {
         if !self.valid() {
             return false;
         }
-        let p = &mut self.pixels;
+        let p = &self.pixels;
         let width = width.clamp(1, 1024);
         let (area, mask) = match tool {
             Tool::Crop | Tool::Mosaic => {
@@ -178,40 +203,33 @@ impl Document {
                         return false;
                     }
                     let op = Change::Crop(area.copy(p), p.bgra.len());
-                    self.commit(op);
+                    let marks = self.marks.iter().filter_map(|mark| mark.crop(area)).collect();
+                    self.commit(op, marks);
                     return true;
                 }
-                (area, Vec::new())
+                let mut patch = area.copy(self.pixels());
+                mosaic(&mut patch, (width * 3).max(8) as usize);
+                if !self.marks.iter().any(|mark| mark.intersects(area)) && area.read_rows(p).eq(patch.bgra.chunks_exact(area.w as usize * 4)) {
+                    return false;
+                }
+                self.paint_base(area, patch);
+                return true;
             }
-            Tool::SelectText => return false,
+            Tool::SelectText | Tool::Move => return false,
+            Tool::Eraser => return self.erase(points, width),
             Tool::Text => {
                 let Some(label) = letter::mask(p, start, text, width) else { return false };
                 label
             }
             _ => {
-                let Some(lines) = stroke(p, tool, points, width as f32) else { return false };
+                let Some(lines) = stroke(p, tool, points, width as f32, None) else { return false };
                 lines
             }
         };
-        let mut patch = area.copy(p);
-        if tool == Tool::Mosaic {
-            mosaic(&mut patch, (width * 3).max(8) as usize);
-        } else {
-            let color = [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255];
-            for (pixel, coverage) in patch.bgra.as_chunks_mut::<4>().0.iter_mut().zip(mask) {
-                if coverage == 0 {
-                    continue;
-                }
-                let a = if tool == Tool::Marker { (coverage as u32 * 96 + 127) / 255 } else { coverage as u32 };
-                for (v, c) in pixel.iter_mut().zip(color) {
-                    *v = ((c as u32 * a + *v as u32 * (255 - a) + 127) / 255) as u8;
-                }
-            }
-        }
-        if area.rows(p).zip(patch.bgra.chunks_exact(patch.w as usize * 4)).all(|(a, b)| a == b) {
-            return false;
-        }
-        self.commit(Change::Paint(area, patch));
+        let Some(mark) = Mark::new(area, mask, rgb, tool == Tool::Marker) else { return false };
+        let mut marks = self.marks.clone();
+        marks.push(mark);
+        self.commit(Change::Ink(area), marks);
         true
     }
 }
@@ -249,7 +267,7 @@ pub(super) fn path(tool: Tool, points: &[Point], width: f32) -> Option<Vec<Pos>>
     let a = (first.0 as f32, first.1 as f32);
     let b = (last.0 as f32, last.1 as f32);
     Some(match tool {
-        Tool::Pen | Tool::Marker => points.iter().map(|&(x, y)| (x as f32, y as f32)).collect(),
+        Tool::Pen | Tool::Marker | Tool::Eraser => points.iter().map(|&(x, y)| (x as f32, y as f32)).collect(),
         Tool::Rect => vec![a, (a.0, b.1), b, (b.0, a.1), a],
         Tool::Arrow => {
             let (dx, dy) = (a.0 - b.0, a.1 - b.1);
@@ -277,11 +295,13 @@ pub(super) fn path(tool: Tool, points: &[Point], width: f32) -> Option<Vec<Pos>>
     })
 }
 
-fn stroke(p: &Pixels, tool: Tool, points: &[Point], width: f32) -> Option<(Area, Vec<u8>)> {
-    let path = path(tool, points, width)?;
-    let a = path[0];
+fn stroke(p: &Pixels, tool: Tool, points: &[Point], width: f32, clip: Option<Area>) -> Option<(Area, Vec<u8>)> {
+    // Build one union mask for the whole gesture, including isolated dots.
+    // Splitting before conversion keeps the sentinel out of coordinate math.
+    let paths: Vec<_> = points.split(|&p| p == BREAK).filter_map(|run| path(tool, run, width)).collect();
+    let a = paths.first()?[0];
     let (mut x0, mut y0, mut x1, mut y1) = (a.0, a.1, a.0, a.1);
-    for &(x, y) in &path {
+    for &(x, y) in paths.iter().flatten() {
         x0 = x0.min(x);
         y0 = y0.min(y);
         x1 = x1.max(x);
@@ -289,13 +309,16 @@ fn stroke(p: &Pixels, tool: Tool, points: &[Point], width: f32) -> Option<(Area,
     }
     let edge = (width + 1.) / 2.;
     let area = Area::between(p, ((x0 - edge).floor() as i32, (y0 - edge).floor() as i32), ((x1 + edge).ceil() as i32, (y1 + edge).ceil() as i32))?;
+    let area = if let Some(bounds) = clip { area.intersection(bounds)? } else { area };
     let mut mask = vec![0; area.w as usize * area.h as usize];
     let local = |(x, y): Pos| (x - area.x as f32, y - area.y as f32);
-    if path.len() == 1 {
-        segment(&mut mask, area, local(a), local(a), edge);
-    }
-    for line in path.windows(2) {
-        segment(&mut mask, area, local(line[0]), local(line[1]), edge);
+    for run in paths {
+        if run.len() == 1 {
+            segment(&mut mask, area, local(run[0]), local(run[0]), edge);
+        }
+        for line in run.windows(2) {
+            segment(&mut mask, area, local(line[0]), local(line[1]), edge);
+        }
     }
     Some((area, mask))
 }
@@ -375,11 +398,14 @@ mod letter {
             if DrawTextW(c.dc, &mut units, &mut bounds, DT_CALCRECT | DT_NOPREFIX) == 0 {
                 return None;
             }
-            let w = bounds.right.saturating_add(2).min(p.w as i32 - x);
-            let h = bounds.bottom.min(p.h as i32 - y);
-            if w <= 0 || h <= 0 {
+            // Move the entire label inside the photo. A label that cannot
+            // fit at all stays in the native input for correction.
+            if bounds.right <= 0 || bounds.bottom <= 0 || bounds.right > p.w as i32 || bounds.bottom > p.h as i32 {
                 return None;
             }
+            let w = bounds.right.saturating_add(2).min(p.w as i32);
+            let h = bounds.bottom;
+            let (x, y) = (x.min(p.w as i32 - w), y.min(p.h as i32 - h));
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
                 ..Default::default()
@@ -470,12 +496,20 @@ mod tests {
         assert!(d.can_redo());
     }
     #[test]
-    fn glyphs_are_rendered_offscreen_and_cropped_at_edges() {
-        let mut d = blank(110, 56);
+    fn labels_shift_inside_the_image_and_oversize_text_is_rejected_intact() {
+        let mut d = blank(240, 56);
         assert!(!d.apply(Tool::Text, &[(12, 5)], 0, 24, " "));
+        assert!(!d.apply(Tool::Text, &[(239, 55)], 0, 24, &"Привет".repeat(20)));
+        assert!(!d.apply(Tool::Text, &[(239, 55)], 0, 90, "Я"));
+        assert!(!d.can_undo());
         assert!(d.apply(Tool::Text, &[(12, 5)], 0x00ff00, 24, "Привет мир"));
         assert!(d.pixels().bgra.as_chunks::<4>().0.iter().any(|p| p[1] > 80 && p[3] == p[1]));
         assert_eq!(pixel(&d, 5, 12), [0; 4]);
+        let ink = |doc: &Document| doc.pixels().bgra.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).copied().collect::<Vec<_>>();
+        let whole = ink(&d);
+        d.undo();
+        assert!(d.apply(Tool::Text, &[(239, 55)], 0x00ff00, 24, "Привет мир"));
+        assert_eq!(ink(&d), whole);
     }
     #[test]
     fn history_is_bounded() {

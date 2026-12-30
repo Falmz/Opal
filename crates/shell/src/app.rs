@@ -676,7 +676,7 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates {
-                    if !self.st.update.busy() && self.st.update.stage != Stage::Looking {
+                    if self.st.update.can_poll() {
                         crate::update::look(&self.link);
                     }
                     self.after(Tick::Update, LOOK);
@@ -1086,7 +1086,7 @@ impl App {
                 }
             }
             Msg::Prepared(Ok(()), automatic) => {
-                st.update.stage = Stage::Pending;
+                st.update.prepared(automatic);
                 self.dirty |= topic::UPDATE;
                 if automatic {
                     if self.automatic_updates() {
@@ -2033,7 +2033,15 @@ impl App {
     }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
-        if u.busy() {
+        if u.stage == Stage::ManualPending {
+            // Keep the verified download through network failures and repeat
+            // polls. Only a newer release supersedes the staged version.
+            let Answer::Newest(next) = &a else { return };
+            if u.release.as_ref().is_some_and(|r| next.version <= r.version) {
+                return;
+            }
+            crate::update::discard();
+        } else if u.busy() {
             return;
         }
         let asked = u.stage == Stage::Looking;
@@ -2072,12 +2080,12 @@ impl App {
     }
 
     pub fn start_update(&mut self, automatic: bool) {
-        if !automatic && crate::photo::busy() {
-            return self.say(tr("Image editor"), tr("Close the image editor first"));
-        }
-        if !automatic && self.st.update.stage == Stage::Pending {
+        if !automatic && self.st.update.downloaded() {
             self.install_update(false);
         } else if !self.st.update.busy() {
+            if !automatic && self.update_blocked(false) {
+                return;
+            }
             if let Some(r) = self.st.update.newer().cloned() {
                 self.st.update.stage = Stage::Fetching(0.0);
                 self.dirty |= topic::UPDATE;
@@ -2113,8 +2121,6 @@ impl App {
         // A draft in the calendar or tasks can outlive the panel where it was typed.
         let draft = [Field::Todo, Field::Agenda, Field::Timer, Field::Calendar, Field::Limits].iter().any(|&f| !self.st.draft(f).trim().is_empty());
         if self.waiting(Tick::Clean)
-            || crate::record::busy()
-            || crate::photo::busy()
             || self.game
             || !self.covered.is_empty()
             || self.st.timer.is_some()
@@ -2133,10 +2139,19 @@ impl App {
         self.install_update(true);
     }
 
+    fn update_blocked(&mut self, automatic: bool) -> bool {
+        let Some((title, reason)) = crate::update::blocker(crate::record::busy(), crate::photo::busy()) else { return false };
+        if automatic {
+            self.after(Tick::Install, 15_000);
+        } else {
+            self.say_update(title, reason);
+        }
+        true
+    }
+
     fn install_update(&mut self, automatic: bool) {
-        // A manual download can finish after an editor window was opened.
-        if !automatic && crate::photo::busy() {
-            return self.say(tr("Image editor"), tr("Close the image editor first"));
+        if self.update_blocked(automatic) {
+            return;
         }
         self.cancel(Tick::Install);
         let Some(r) = self.st.update.newer().cloned() else { return self.cancel_install() };

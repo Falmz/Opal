@@ -85,6 +85,12 @@ Opal matches against Segoe UI, Arial, Calibri, Tahoma, Consolas, Times New Roman
 
 Longer replacements may shift nearby words. If space runs out, shorten the text, reduce the size or select more words. Click **Apply** (`Enter`) or **Cancel** (`Esc`). After applying, `Ctrl+Z` restores the original pixels. Save a separate copy with `Ctrl+S`.
 
+### Annotate a screenshot
+
+Select **Pen** and set smoothing below the image. **Eraser** (`E`) removes annotations with an 8, 16, 32 or 64 pixel brush. Select **Move** (`V`) and drag a stroke, arrow, shape outline or text label. Press `Esc` to cancel a drag or `Ctrl+Z` to undo an edit. Pixelation and edits to recognised text stay part of the image.
+
+You can move and erase objects while the image is open. Saving a PNG merges the annotations into the exported image.
+
 ### Copy text from a screenshot
 
 Choose **Select text** in the sidebar or press `9`. When blue lines appear under recognised words, click a word or drag across part of a word or several lines. Choose **Copy text** or press `Ctrl+C`. To copy the whole picture instead, click **Copy image**.
@@ -94,7 +100,8 @@ Recognition runs locally on the current image, including files opened from disk.
 | In the editor | Action |
 |---|---|
 | `Ctrl+O` | Open an image from disk |
-| `Ctrl+S` | Save a separate PNG copy. Opal prevents overwriting the original file |
+| `Ctrl+S` | Save a PNG copy, then update that copy. Opal prompts you again if the file changed on disk |
+| `Ctrl+Shift+S` | Choose a different output file. The original is protected from overwriting |
 | `Ctrl+C` | Copy the selected text in **Select text** mode or the image in other modes |
 | `Ctrl+A` / `Esc` | Select all recognised text or clear the selection |
 | `Ctrl+Z` / `Ctrl+Y` | Undo or redo an edit |

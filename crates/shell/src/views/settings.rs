@@ -621,11 +621,14 @@ fn rows(l: &mut List, p: Page) {
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                (Stage::Fetching(_), _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                (Stage::Ready, _) => drop(l.row(&title, tr("Starting it"), 0.0)),
                 (Stage::Pending, _) => l.button(&title, tr("Update downloaded. Waiting for the PC to be idle."), tr("See what is new"), Act::Open(What::Update)),
-                (_, Some(r)) => l.button(&title, &tr("Opal {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (Stage::ManualPending, _) => l.button(&title, tr("Update downloaded. Click Update now to continue."), tr("Update now"), Act::Update),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                (Stage::Failed(e), Some(_)) => l.button(&title, e, tr("See what is new"), Act::Open(What::Update)),
+                (Stage::Failed(e), None) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                (Stage::Rest, Some(r)) => l.button(&title, &tr("Opal {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }

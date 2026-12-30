@@ -1,6 +1,7 @@
 //! The photo editor gets its own STA and compositor. Never run a modal file
 //! picker or encode a large image on the taskbar's event loop.
 mod files;
+mod freehand;
 mod gesture;
 mod model;
 mod reading;
@@ -79,7 +80,8 @@ fn default_palette(dark: bool) -> Palette {
 }
 
 const COLOURS: [u32; 9] = [0xff535c, 0xff993d, 0xffd23e, 0x3cd799, 0x31bfea, 0x4777ff, 0xac7aff, 0xffffff, 0x17191e];
-const TOOLS: [Tool; 9] = [Tool::Pen, Tool::Marker, Tool::Arrow, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Mosaic, Tool::Crop, Tool::SelectText];
+const TOOLS: [Tool; 11] = [Tool::Pen, Tool::Marker, Tool::Arrow, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Mosaic, Tool::Crop, Tool::SelectText, Tool::Eraser, Tool::Move];
+const ERASERS: [u32; 4] = [8, 16, 32, 64];
 const SIZES: [u32; 4] = [2, 4, 8, 14];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,27 +101,35 @@ enum Action {
     Tool(Tool),
     Ink(usize),
     Width(usize),
+    Smooth(usize),
     ZoomIn,
     ZoomOut,
     Fit,
     Close,
 }
 type XY = (f32, f32);
+#[derive(Default)]
 struct Drag {
     points: Vec<Point>,
     pan: Option<XY>,
+    middle: bool,
+    object: Option<usize>,
+    outside: Option<XY>,
 }
 struct Editor {
     doc: Document,
     reading: reading::Reading,
     edit: Option<replacement::Edit>,
     path: Option<String>,
+    saved_copy: Option<files::SavedCopy>,
     bitmap: Option<Rc<Bitmap>>,
     transparent: bool,
     pal: Palette,
     tool: Tool,
     ink: usize,
     width: usize,
+    eraser: usize,
+    smoothing: usize,
     zoom: f32,
     pan: XY,
     drag: Option<Drag>,
@@ -136,11 +146,14 @@ impl Editor {
             reading: reading::Reading::default(),
             edit: None,
             path,
+            saved_copy: None,
             bitmap: None,
             pal,
             tool: Tool::Pen,
             ink: 0,
             width: 1,
+            eraser: 2,
+            smoothing: 1,
             zoom: 1.,
             pan: (0., 0.),
             drag: None,
@@ -157,7 +170,7 @@ impl Editor {
         })
     }
     fn name(&self) -> &str {
-        self.path.as_deref().and_then(|s| Path::new(s).file_name()?.to_str()).unwrap_or_else(|| tr("Screenshot"))
+        self.saved_copy.as_ref().map(|copy| copy.path()).or_else(|| self.path.as_deref().map(Path::new)).and_then(|path| path.file_name()?.to_str()).unwrap_or_else(|| tr("Screenshot"))
     }
     fn enabled(&self, a: Action) -> bool {
         if self.edit.is_some() && !matches!(a, Action::Style(_) | Action::Save | Action::Close | Action::ApplyText | Action::CancelText | Action::ZoomIn | Action::ZoomOut | Action::Fit) {
@@ -177,6 +190,7 @@ impl Editor {
     }
     fn thickness(&self) -> u32 {
         match self.tool {
+            Tool::Eraser => ERASERS[self.eraser],
             Tool::Text => [18, 28, 44, 68][self.width],
             Tool::Marker => SIZES[self.width] * 4,
             _ => SIZES[self.width],
@@ -207,13 +221,15 @@ impl Editor {
         }
         self.changed();
     }
-    fn apply(&mut self, points: &[Point], text: &str) {
-        if self.doc.apply(self.tool, points, COLOURS[self.ink], self.thickness(), text) {
-            self.changed();
-            if self.tool == Tool::Crop {
-                self.reset_view();
-            }
+    fn apply(&mut self, points: &[Point], text: &str) -> bool {
+        if !self.doc.apply(self.tool, points, COLOURS[self.ink], self.thickness(), text) {
+            return false;
         }
+        self.changed();
+        if self.tool == Tool::Crop {
+            self.reset_view();
+        }
+        true
     }
     fn frame(&self, canvas: Rect) -> Rect {
         let p = self.doc.pixels();
@@ -248,6 +264,9 @@ impl Editor {
             self.reading.selection.extend(&self.reading.words, at);
             return true;
         }
+        if matches!(self.tool, Tool::Pen | Tool::Marker | Tool::Eraser) && self.drag.as_ref().is_some_and(|d| d.pan.is_none()) {
+            return self.extend_stroke(frame, canvas, pos);
+        }
         let pt = self.image_point(frame, pos);
         let Some(d) = &mut self.drag else { return false };
         if let Some(last) = d.pan {
@@ -259,7 +278,7 @@ impl Editor {
             if d.points.last() == Some(&pt) {
                 return false;
             }
-            if d.points.len() > 1 && !matches!(self.tool, Tool::Pen | Tool::Marker) {
+            if d.points.len() > 1 {
                 d.points.pop();
             }
             d.points.push(pt);

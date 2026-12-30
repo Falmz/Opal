@@ -66,6 +66,18 @@ fn latest(mut get: impl FnMut(&str) -> Option<String>) -> Answer {
     get(&manifest).as_deref().and_then(release::read_manifest).map_or(Answer::Silence, Answer::Newest)
 }
 
+/// These activities must survive an update request. Check both before a manual
+/// download and again at handover, since either may start during the download.
+pub fn blocker(recording: bool, editing: bool) -> Option<(&'static str, &'static str)> {
+    if recording {
+        Some((tr("Screen recording"), tr("Stop screen recording before updating.")))
+    } else if editing {
+        Some((tr("Image editor"), tr("Close the image editor first")))
+    } else {
+        None
+    }
+}
+
 /// Prepare the replacement off the UI thread, but let the UI decide when to restart.
 pub fn fetch(link: &Link, r: Release, automatic: bool) {
     let link = link.clone();
@@ -83,7 +95,7 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
             link.send(Msg::Fetched(p as f32 / 100.0));
         }
     };
-    let b = web::fetch(&r.url, LARGEST as usize, part).map_err(|e| e.message())?;
+    let b = web::fetch(&r.url, r.size.min(LARGEST) as usize, part).map_err(|e| e.message())?;
     if b.len() as u64 != r.size || sha256(&b) != r.sum {
         return Err(tr("What arrived is not what was published").into());
     }
@@ -204,6 +216,13 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_recording_or_an_editor_blocks_restart_even_after_the_other_closes() {
+        assert_eq!(blocker(true, true), blocker(true, false));
+        assert!(blocker(true, false).is_some());
+        assert!(blocker(false, true).is_some());
+        assert_eq!(blocker(false, false), None);
+    }
     #[test]
     fn public_metadata_works_without_the_api() {
         let json = serde_json::json!({

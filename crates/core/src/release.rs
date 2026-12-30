@@ -8,8 +8,8 @@ pub const REPO: &str = "Falmz/Opal";
 /// The file of a release that is the program.
 const FILE: &str = "Opal.exe";
 const LEGACY_FILE: &str = "smooth.exe";
-/// Nothing this program has a reason to be bigger than.
-pub const LARGEST: u64 = 64 << 20;
+/// Maximum accepted executable size, shared by both manifests, download and installation.
+pub const LARGEST: u64 = 128 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -210,6 +210,19 @@ mod tests {
         read(&v.to_string())
     }
 
+    #[test]
+    fn size_limit_covers_both_the_api_and_legacy_manifest() {
+        for size in [0_u64, 64 << 20, (64 << 20) + 1, 128 << 20, (128 << 20) + 1] {
+            let mut v = example();
+            v["assets"][0]["size"] = size.into();
+            let api = v.to_string().replace("smooth.exe", "Opal.exe");
+            let manifest = api.replace("Falmz/Opal", "Falmz/smooth");
+            let expected = (1..=(128 << 20)).contains(&size);
+            assert_eq!(read(&api).is_some(), expected);
+            assert_eq!(read_manifest(&manifest).is_some(), expected);
+            assert!(read(&api.replace("sha256:", "missing:")).is_none());
+        }
+    }
     #[test]
     fn old_manifest_is_checked_then_mapped_to_the_current_repository() {
         let api = example().to_string();

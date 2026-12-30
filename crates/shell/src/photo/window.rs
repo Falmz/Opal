@@ -204,7 +204,9 @@ impl Input {
                 None,
             )?);
             SendMessageW(field.0, WM_SETFONT, Some(WPARAM(GetStockObject(DEFAULT_GUI_FONT).0 as usize)), Some(LPARAM(1)));
-            SendMessageW(field.0, EM_SETLIMITTEXT, Some(WPARAM(512)), None);
+            // Let the user correct a long paste rather than dropping the
+            // tail at an invisible 512-character boundary.
+            SendMessageW(field.0, EM_SETLIMITTEXT, Some(WPARAM(0)), None);
             let _ = SetFocus(Some(field.0));
             Ok(Self { field, anchor: pt, selecting: None })
         }
@@ -256,13 +258,6 @@ impl Input {
         }
         if let Some(edit) = &mut editor.edit {
             edit.select(anchor, end);
-        }
-    }
-    fn finish(self, editor: &mut Editor) {
-        let mut buf = [0u16; 513];
-        let n = unsafe { GetWindowTextW(self.field.0, &mut buf) };
-        if n > 0 {
-            editor.apply(&[self.anchor], &String::from_utf16_lossy(&buf[..n as usize]));
         }
     }
 }
@@ -376,7 +371,10 @@ fn keys(k: VIRTUAL_KEY, tool: Tool, ctrl: bool, shift: bool) -> Option<Action> {
         VK_F2 if tool == Tool::SelectText => Some(Action::EditText),
         VK_OEM_PLUS | VK_ADD => Some(Action::ZoomIn),
         VK_OEM_MINUS | VK_SUBTRACT => Some(Action::ZoomOut),
-        _ => k.0.checked_sub(VK_1.0).and_then(|v| TOOLS.get(v as usize)).copied().map(Action::Tool),
+        VK_E => Some(Action::Tool(Tool::Eraser)),
+        VK_V => Some(Action::Tool(Tool::Move)),
+        _ if (VK_1.0..=VK_9.0).contains(&k.0) => Some(Action::Tool(TOOLS[(k.0 - VK_1.0) as usize])),
+        _ => None,
     }
 }
 fn client(h: HWND) -> Result<(f32, f32, f32)> {
@@ -420,9 +418,27 @@ impl Editor {
         }
         Ok(())
     }
-    fn save(&mut self, h: HWND) -> bool {
-        match files::save_as(h, self.doc.pixels(), self.path.as_deref()) {
-            Ok(Some(_)) => {
+    fn finish_label(&mut self, input: &mut Option<Input>) -> bool {
+        let Some(i) = input.as_ref() else { return true };
+        let mut buffer = vec![0u16; unsafe { GetWindowTextLengthW(i.field.0) } as usize + 1];
+        let n = unsafe { GetWindowTextW(i.field.0, &mut buffer) };
+        let text = String::from_utf16_lossy(&buffer[..n as usize]);
+        if !text.trim().is_empty() && !self.apply(&[i.anchor], &text) {
+            self.notice = Some(tr("Text does not fit. Shorten it or choose a smaller size."));
+            unsafe {
+                let _ = SetFocus(Some(i.field.0));
+            }
+            return false;
+        }
+        *input = None;
+        self.notice = None;
+        true
+    }
+    fn save(&mut self, h: HWND, save_as: bool) -> bool {
+        let previous = if save_as { None } else { self.saved_copy.as_ref() };
+        match files::save(h, self.doc.pixels(), self.path.as_deref(), previous) {
+            Ok(Some(copy)) => {
+                self.saved_copy = Some(copy);
                 self.doc.mark_saved();
                 self.notice = Some(tr("PNG copy saved"));
                 true
@@ -439,7 +455,7 @@ impl Editor {
             return true;
         }
         match unsafe { MessageBoxW(Some(h), &HSTRING::from(tr("Save a copy before closing?")), &title(), MB_YESNOCANCEL | MB_ICONQUESTION) } {
-            IDYES => self.save(h),
+            IDYES => self.save(h, false),
             IDNO => true,
             _ => false,
         }
@@ -520,7 +536,7 @@ impl Editor {
                 _ => {}
             },
             Action::Save => {
-                self.save(h);
+                self.save(h, held(VK_SHIFT));
             }
             Action::Style(change) => {
                 if let Some(e) = &mut self.edit {
@@ -552,7 +568,9 @@ impl Editor {
                 self.request_reading(h);
             }
             Action::Ink(i) => self.ink = i,
+            Action::Width(i) if self.tool == Tool::Eraser => self.eraser = i,
             Action::Width(i) => self.width = i,
+            Action::Smooth(i) => self.smoothing = i,
         }
     }
     fn event(&mut self, h: HWND, msg: &MSG, input: &mut Option<Input>) -> Result<Response> {
@@ -576,7 +594,7 @@ impl Editor {
                 }
                 if k == VK_RETURN && !held(VK_SHIFT) || k == VK_S && held(VK_CONTROL) {
                     if self.end_replacement(h, input, true) && k == VK_S {
-                        self.save(h);
+                        self.save(h, held(VK_SHIFT));
                     }
                     return Ok(Redraw);
                 }
@@ -597,16 +615,14 @@ impl Editor {
             }
             if k == VK_ESCAPE {
                 *input = None;
+                self.notice = None;
                 return Ok(Redraw);
             }
             if k != VK_RETURN && !(held(VK_CONTROL) && k == VK_S) {
                 return Ok(Pass);
             }
-            if let Some(i) = input.take() {
-                i.finish(self);
-            }
-            if k == VK_S {
-                self.save(h);
+            if self.finish_label(input) && k == VK_S {
+                self.save(h, held(VK_SHIFT));
             }
             return Ok(Redraw);
         }
@@ -646,8 +662,8 @@ impl Editor {
                 if self.edit.is_some() && !self.end_replacement(h, input, true) {
                     return Ok(Redraw);
                 }
-                if let Some(i) = input.take() {
-                    i.finish(self);
+                if !self.finish_label(input) {
+                    return Ok(Redraw);
                 }
                 if self.confirm(h) {
                     return Ok(Quit);
@@ -676,7 +692,9 @@ impl Editor {
                 } else if self.drag.as_ref().is_some_and(|d| d.pan.is_some()) || (self.edit.is_none() && held(VK_SPACE)) {
                     IDC_SIZEALL
                 } else if on_photo {
-                    if matches!(self.tool, Tool::Text | Tool::SelectText) {
+                    if self.tool == Tool::Move {
+                        IDC_SIZEALL
+                    } else if matches!(self.tool, Tool::Text | Tool::SelectText) {
                         IDC_IBEAM
                     } else {
                         IDC_CROSS
@@ -731,12 +749,12 @@ impl Editor {
                         }
                         Some(Action::Save) => {
                             if self.end_replacement(h, input, true) {
-                                self.save(h);
+                                self.save(h, held(VK_SHIFT));
                             }
                         }
                         Some(a @ (Action::ZoomIn | Action::ZoomOut | Action::Fit)) => self.act(h, a, &layout),
                         _ if m == WM_MBUTTONDOWN => {
-                            self.drag = Some(Drag { points: Vec::new(), pan: Some(xy) });
+                            self.drag = Some(Drag { pan: Some(xy), middle: true, ..Default::default() });
                             unsafe {
                                 let _ = SetCapture(h);
                             }
@@ -779,8 +797,15 @@ impl Editor {
                     return Ok(Redraw);
                 }
                 let typing = input.is_some();
-                if let Some(i) = input.take() {
-                    i.finish(self);
+                if let (Some(i), Some(action @ (Action::Width(_) | Action::Ink(_)))) = (input.as_ref(), hit) {
+                    self.act(h, action, &layout);
+                    unsafe {
+                        let _ = SetFocus(Some(i.field.0));
+                    }
+                    return Ok(Redraw);
+                }
+                if !self.finish_label(input) {
+                    return Ok(Redraw);
                 }
                 unsafe {
                     let _ = SetFocus(Some(h));
@@ -801,7 +826,7 @@ impl Editor {
                                 self.begin_replacement(h, input);
                                 return Ok(Redraw);
                             }
-                            self.drag = Some(Drag { points: Vec::new(), pan: None });
+                            self.drag = Some(Drag::default());
                             unsafe {
                                 let _ = SetCapture(h);
                             }
@@ -811,10 +836,19 @@ impl Editor {
                             *input = Some(Input::new(h, pt, xy, &layout, s)?);
                         }
                     } else if pan || on_photo {
+                        let mut drag = Drag { points: vec![pt], pan: pan.then_some(xy), middle: m == WM_MBUTTONDOWN, ..Default::default() };
+                        if !pan && self.tool == Tool::Move {
+                            let tolerance = (3. * self.doc.pixels().w as f32 / frame.w).round().clamp(1., 32.) as u32;
+                            drag.object = self.doc.hit_test(pt, tolerance);
+                            if drag.object.is_none() {
+                                self.notice = Some(tr("Click a mark or text added in this editor."));
+                                return Ok(Redraw);
+                            }
+                        }
                         unsafe {
                             let _ = SetCapture(h);
                         }
-                        self.drag = Some(Drag { points: vec![pt], pan: pan.then_some(xy) });
+                        self.drag = Some(drag);
                     }
                 }
             }
@@ -826,6 +860,9 @@ impl Editor {
                 }
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
+                if (m == WM_MBUTTONUP) != self.drag.as_ref().is_some_and(|d| d.middle) {
+                    return Ok(Handled);
+                }
                 if let Some(i) = input.as_mut() {
                     if let Some(anchor) = i.selecting.take() {
                         if let Some(pos) = self.edit.as_ref().and_then(|e| e.offset_at(self.reading_point(frame, xy), true)) {
@@ -841,9 +878,7 @@ impl Editor {
                 self.move_drag(canvas, xy);
                 if let Some(d) = self.drag.take() {
                     release(h);
-                    if self.tool != Tool::SelectText && d.pan.is_none() && (d.points.len() > 1 || matches!(self.tool, Tool::Pen | Tool::Marker)) {
-                        self.apply(&d.points, "");
-                    }
+                    self.finish_drag(d);
                 }
             }
             WM_MOUSEWHEEL => {
@@ -1203,6 +1238,94 @@ mod tests {
         assert_eq!(e.image_point(r, (r.x - 1., r.y - 1.)), (0, 0));
     }
     #[test]
+    fn release_only_finishes_the_owning_button_and_edits_are_reversible() -> Result<()> {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        let _apt = Apartment;
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        let win = Window::new(true)?;
+        let h = win.0;
+        let gfx = Gfx::new()?;
+        let layers = EditorLayers::new(&gfx)?;
+        let mut e = Editor::new(sample(), None, default_palette(true));
+        let (w, height, s) = client(h)?;
+        let l = Layout::new(w, height, Tool::Pen);
+        let press = |e: &mut Editor, m: u32, (x, y): XY| -> Result<()> {
+            let msg = MSG { hwnd: h, message: m, lParam: LPARAM((x * s).round() as isize | (((y * s).round() as isize) << 16)), ..Default::default() };
+            let response = e.event(h, &msg, &mut None)?;
+            if matches!(response, Response::Ink | Response::Redraw) {
+                e.draw(h, &layers, response == Response::Ink)?;
+            }
+            Ok(())
+        };
+        let choose = |e: &mut Editor, action: Action| -> Result<()> {
+            let at = Layout::new(w, height, e.tool).buttons.into_iter().find(|(a, _)| *a == action).unwrap().1.center_point();
+            press(e, WM_LBUTTONDOWN, at)?;
+            press(e, WM_LBUTTONUP, at)
+        };
+        choose(&mut e, Action::Smooth(2))?;
+        assert_eq!(e.smoothing, 2);
+        let f = e.frame(l.canvas);
+        let mid = f.center_point();
+        press(&mut e, WM_LBUTTONDOWN, (mid.0 - 50., mid.1))?;
+        press(&mut e, WM_MBUTTONDOWN, mid)?;
+        press(&mut e, WM_MBUTTONUP, mid)?;
+        assert!(e.drag.is_some() && !e.doc.dirty());
+        press(&mut e, WM_MOUSEMOVE, mid)?;
+        press(&mut e, WM_LBUTTONUP, (mid.0 + 50., mid.1))?;
+        let before = e.doc.pixels().clone();
+        assert!(e.doc.hit_test((168, 110), 1).is_some());
+        choose(&mut e, Action::Tool(Tool::Move))?;
+        let moved = e.frame(Layout::new(w, height, e.tool).canvas);
+        let to = (moved.cx(), moved.cy() + 40.);
+        press(&mut e, WM_LBUTTONDOWN, moved.center_point())?;
+        press(&mut e, WM_MOUSEMOVE, to)?;
+        assert_eq!(e.doc.pixels(), &before);
+        press(&mut e, WM_LBUTTONUP, to)?;
+        let after = e.doc.pixels().clone();
+        let pt = e.image_point(moved, to);
+        assert!(e.doc.hit_test((168, 110), 1).is_none() && e.doc.hit_test(pt, 1).is_some());
+        choose(&mut e, Action::Tool(Tool::Eraser))?;
+        choose(&mut e, Action::Width(1))?;
+        let erase = (mid.0, mid.1 + (pt.1 - 110) as f32 * f.h / 220.);
+        press(&mut e, WM_LBUTTONDOWN, erase)?;
+        press(&mut e, WM_LBUTTONUP, erase)?;
+        assert!(e.doc.hit_test(pt, 1).is_none());
+        choose(&mut e, Action::Undo)?;
+        assert_eq!(e.doc.pixels(), &after);
+        choose(&mut e, Action::Undo)?;
+        assert_eq!(e.doc.pixels(), &before);
+        choose(&mut e, Action::Undo)?;
+        assert_eq!(e.doc.pixels(), &sample());
+        assert_eq!(keys(VK_E, Tool::Pen, false, false), Some(Action::Tool(Tool::Eraser)));
+        assert_eq!(keys(VK_V, Tool::Pen, false, false), Some(Action::Tool(Tool::Move)));
+        press(&mut e, WM_MBUTTONDOWN, mid)?;
+        press(&mut e, WM_LBUTTONUP, mid)?;
+        assert!(e.drag.is_some());
+        press(&mut e, WM_MBUTTONUP, mid)?;
+        assert!(e.drag.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn pen_leaving_the_photo_does_not_draw_along_its_border() {
+        let mut e = Editor::new(sample(), None, default_palette(true));
+        let canvas = rect(0., 0., 372., 256.);
+        let f = e.frame(canvas);
+        e.drag = Some(Drag { points: vec![(35, 35)], ..Default::default() });
+        for (x, y) in [(-10., 35.), (-10., 180.), (35., 180.)] {
+            e.move_drag(canvas, (f.x + x, f.y + y));
+        }
+        let d = e.drag.take().unwrap();
+        assert!(d.points.contains(&crate::photo::model::BREAK));
+        e.finish_drag(d);
+        assert!(e.doc.hit_test((0, 110), 2).is_none());
+        assert!(e.doc.hit_test((2, 35), 2).is_some());
+        assert!(e.doc.hit_test((2, 180), 2).is_some());
+        e.history(Action::Undo);
+        assert_eq!(e.doc.pixels(), &sample());
+    }
+    #[test]
     fn pen_stays_with_pointer_in_hidden_window() -> Result<()> {
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
         let _apt = Apartment;
@@ -1284,6 +1407,34 @@ mod tests {
             }
         }
         assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+        Ok(())
+    }
+    #[test]
+    fn oversized_label_stays_editable_until_it_fits() -> Result<()> {
+        let win = Window::new(true)?;
+        let h = win.0;
+        let mut editor = Editor::new(sample(), None, default_palette(true));
+        editor.tool = Tool::Text;
+        let (w, height, scale) = client(h)?;
+        let layout = Layout::new(w, height, editor.tool);
+        let mut input = Some(Input::new(h, (335, 219), layout.canvas.center_point(), &layout, scale)?);
+        let field = input.as_ref().unwrap().field.0;
+        let long = HSTRING::from("abc".repeat(250));
+        unsafe {
+            SendMessageW(field, windows::Win32::UI::Controls::EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(long.as_ptr() as isize)));
+        }
+        let enter = MSG { hwnd: field, message: WM_KEYDOWN, wParam: WPARAM(VK_RETURN.0 as usize), ..Default::default() };
+        editor.event(h, &enter, &mut input)?;
+        assert!(input.is_some() && editor.notice.is_some() && !editor.doc.dirty());
+        assert_eq!(unsafe { GetWindowTextLengthW(field) }, 750);
+        let close = MSG { hwnd: h, message: CLOSE, ..Default::default() };
+        assert!(editor.event(h, &close, &mut input)? == Response::Redraw);
+        assert!(input.is_some());
+        unsafe { SetWindowTextW(field, w!("Label"))? };
+        editor.event(h, &enter, &mut input)?;
+        assert!(input.is_none() && editor.notice.is_none() && editor.doc.dirty());
+        editor.history(Action::Undo);
+        assert_eq!(editor.doc.pixels(), &sample());
         Ok(())
     }
     #[test]

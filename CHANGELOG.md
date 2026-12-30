@@ -3,6 +3,34 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.21
+
+### Русский
+
+**В редакторе снимков появились ластик, сглаживание пера и перемещение объектов.**
+
+- Выберите «Ластик» (E), чтобы стереть разметку кистью одного из четырёх размеров. Исходное фото и пикселизация сохраняются.
+- Выберите «Перемещение» (V) и перетащите штрих, стрелку, фигуру или надпись. Эти объекты доступны до закрытия снимка. PNG сохраняется как единое изображение.
+- У пера три режима сглаживания. Если курсор вышел за пределы снимка, линия прерывается. Отпускание колёсика больше не обрывает штрих левой кнопки.
+- Надпись у края смещается внутрь фото. Если текст не помещается, его можно исправить или уменьшить.
+- Ctrl+S обновляет сохранённую копию. Ctrl+Shift+S создаёт другую. Если копия изменилась на диске, Opal попросит выбрать файл заново.
+- Обновление не прерывает запись экрана или работу во встроенном редакторе. Если ручная установка отложена, закройте редактор или остановите запись, затем нажмите «Обновить».
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.21/Opal.exe).
+
+### English
+
+**The image editor now includes an eraser, pen smoothing and a move tool.**
+
+- Choose Eraser (E) to remove annotations with four brush sizes. The original image and pixelated areas stay intact.
+- Choose Move (V) and drag a stroke, arrow, shape or label. Objects remain editable until you close the image. PNG exports are flattened.
+- Choose from three pen smoothing levels. Strokes break when the pointer leaves the image. Releasing the middle button no longer ends a left-button stroke.
+- Labels near an edge shift to fit. Oversized text stays editable so you can shorten it or reduce the font size.
+- Ctrl+S updates your saved copy. Ctrl+Shift+S saves another copy. Opal prompts you if the file changed on disk.
+- Updates wait for screen recording and the built-in editor. If a manual install was paused, finish recording or close the editor, then click Update now.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.21/Opal.exe).
+
 ## 0.7.20
 
 ### Русский

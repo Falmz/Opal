@@ -37,7 +37,8 @@ impl Layout {
         let step = ((h - TOP - 28.) / (TOOLS.len() + 3) as f32).min(40.);
         let row = |y| rect(12., y + 1.5, rail - 24., step - 3.);
         let mut buttons = Vec::with_capacity(32);
-        for (i, t) in TOOLS.iter().enumerate() {
+        // Put related tools together without changing the nine number shortcuts.
+        for (i, t) in TOOLS[..2].iter().chain(&TOOLS[9..]).chain(&TOOLS[2..9]).enumerate() {
             buttons.push((Action::Tool(*t), row(TOP + i as f32 * step)));
         }
         let commands = h - 14. - step * 3.;
@@ -58,7 +59,7 @@ impl Layout {
         buttons.push((Action::ZoomIn, plus));
 
         let row_y = h - 62.;
-        let status_bottom = if tool == Tool::Crop { h - 6. } else { row_y };
+        let status_bottom = if matches!(tool, Tool::Crop | Tool::Move) { h - 6. } else { row_y };
         let card = rect(x, 106., span, (status_bottom - 36. - 106.).max(12.));
         let canvas = card.inset(5., 5.);
         if tool == Tool::SelectText {
@@ -68,8 +69,14 @@ impl Layout {
             buttons.push((Action::CopyText, rect(right - step, row_y, step, 44.)));
             return Self { canvas, buttons, rail, divider, zoom, card, ink: None, width: None };
         }
-        let compact = span < 550. && tool != Tool::Mosaic;
-        let split = if tool == Tool::Mosaic { 0. } else { (span * 0.57).round() };
+        if tool == Tool::Pen {
+            for i in 0..3 {
+                buttons.push((Action::Smooth(i), rect(right - 225. + i as f32 * 75., card.bottom() + 5., 75., 26.)));
+            }
+        }
+        let single = matches!(tool, Tool::Mosaic | Tool::Eraser);
+        let compact = span < 550. && !single;
+        let split = if single { 0. } else { (span * 0.57).round() };
         let mut choices = |r: Rect, n: usize, max_step: f32, label_width: f32, make: fn(usize) -> Action| {
             let pad = if compact { 8. } else { ROW_PAD };
             let reserve = if compact { 0. } else { label_width };
@@ -81,9 +88,9 @@ impl Layout {
             }
             (r, well)
         };
-        let ink = (!matches!(tool, Tool::Crop | Tool::Mosaic)).then(|| choices(rect(x, row_y, split - 4., 44.), COLOURS.len(), 30., 54., Action::Ink));
+        let ink = (!matches!(tool, Tool::Crop | Tool::Mosaic | Tool::Eraser | Tool::Move)).then(|| choices(rect(x, row_y, split - 4., 44.), COLOURS.len(), 30., 54., Action::Ink));
         let start = if split > 0. { split + 4. } else { 0. };
-        let width = (tool != Tool::Crop).then(|| choices(rect(x + start, row_y, span - start, 44.), SIZES.len(), 42., 66., Action::Width));
+        let width = (!matches!(tool, Tool::Crop | Tool::Move)).then(|| choices(rect(x + start, row_y, span - start, 44.), SIZES.len(), 42., 66., Action::Width));
         Self { canvas, buttons, rail, divider, zoom, card, ink, width }
     }
     pub(super) fn editing(mut self, active: bool) -> Self {
@@ -157,7 +164,10 @@ impl Action {
             Self::Fit => tr("Fit image"),
             Self::Ink(_) => tr("Colours"),
             Self::Width(_) => tr("Size"),
+            Self::Smooth(i) => [tr("Off"), tr("Gentle"), tr("Strong")][i],
             Self::Tool(t) => match t {
+                Tool::Eraser => tr("Eraser"),
+                Tool::Move => tr("Move"),
                 Tool::Pen => tr("Pen"),
                 Tool::Marker => tr("Highlighter"),
                 Tool::Arrow => tr("Arrow"),
@@ -180,13 +190,16 @@ impl Action {
             Self::EditText => "F2",
             Self::ApplyText => "Enter",
             Self::CancelText => "Esc",
-            Self::Save => "Ctrl + S",
+            Self::Save => return format!("{}   Ctrl + S    ·    {}   Ctrl + Shift + S", tr("Save"), tr("Save as")),
             Self::Undo => "Ctrl + Z",
             Self::Redo => "Ctrl + Y",
             Self::Rotate => "Ctrl + R",
             Self::ZoomOut => "−",
             Self::ZoomIn => "+",
             Self::Fit => "Ctrl + 0",
+            Self::Tool(Tool::Eraser) => "E",
+            Self::Tool(Tool::Move) => "V",
+            Self::Smooth(_) => return tr("Smoothing").into(),
             Self::Tool(t) => return format!("{}   ·   {}", self.label(), TOOLS.iter().position(|&v| v == t).unwrap_or_default() + 1),
             Self::Ink(i) => return format!("#{:06X}", COLOURS[i]),
             Self::Width(_) => return self.label().into(),
@@ -199,6 +212,19 @@ fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
     let line = |v: &[(f32, f32)]| p.polyline(&v.iter().map(|(a, b)| (x + a * 0.78, y + b * 0.78)).collect::<Vec<_>>(), 1.35, c);
     match t {
         Tool::Pen => p.icon(g::EDIT, r, 15., c),
+        Tool::Eraser => {
+            line(&[(-9., 3.), (3., -9.), (10., -2.), (-1., 9.), (-4., 9.), (-9., 3.)]);
+            line(&[(-4., -2.), (3., 5.)]);
+            line(&[(-3., 9.), (10., 9.)]);
+        }
+        Tool::Move => {
+            line(&[(-10., 0.), (10., 0.)]);
+            line(&[(0., -10.), (0., 10.)]);
+            for s in [-1., 1.] {
+                line(&[(6. * s, -4.), (10. * s, 0.), (6. * s, 4.)]);
+                line(&[(-4., 6. * s), (0., 10. * s), (4., 6. * s)]);
+            }
+        }
         Tool::Marker => {
             line(&[(-8., 5.), (-6., 0.), (3., -9.), (9., -3.), (0., 6.), (-5., 7.), (-8., 5.)]);
             line(&[(-5., 0.), (0., 5.)]);
@@ -235,6 +261,23 @@ fn tool_icon(p: &Painter, t: Tool, r: Rect, c: Color) {
         }
     }
 }
+pub(super) fn paper(p: &Painter, canvas: Rect, r: Rect, transparent: bool) {
+    p.fill(r, 0., rgb(0xededf0));
+    if transparent {
+        let pitch = 12.;
+        let mut y = canvas.y;
+        let mut odd = false;
+        while y < canvas.bottom() {
+            let mut x = canvas.x + if odd { pitch } else { 0. };
+            while x < canvas.right() {
+                p.fill(rect(x, y, pitch, pitch), 0., rgb(0xd5d5db));
+                x += pitch * 2.;
+            }
+            odd = !odd;
+            y += pitch;
+        }
+    }
+}
 impl Editor {
     fn paint_image(&mut self, p: &mut Painter, canvas: Rect) {
         let r = self.frame(canvas);
@@ -255,26 +298,14 @@ impl Editor {
             p.fill(r.inset(-(i as f32), -(i as f32)).offset(0., 2.), i as f32, Color::BLACK.alpha(0.028));
         }
         p.clip(r);
-        p.fill(r, 0., rgb(0xededf0));
-        if self.transparent {
-            let pitch = 12.;
-            let mut y = canvas.y;
-            let mut odd = false;
-            while y < canvas.bottom() {
-                let mut x = canvas.x + if odd { pitch } else { 0. };
-                while x < canvas.right() {
-                    p.fill(rect(x, y, pitch, pitch), 0., rgb(0xd5d5db));
-                    x += pitch * 2.;
-                }
-                odd = !odd;
-                y += pitch;
-            }
-        }
+        paper(p, canvas, r, self.transparent);
         p.image(thumb, r, 0., 1.);
         if self.edit.is_some() {
             self.draw_edit(p, r);
         } else if self.tool == Tool::SelectText {
             self.draw_reading(p, r, canvas);
+        } else if matches!(self.tool, Tool::Eraser | Tool::Move) {
+            self.preview_objects(p, r, canvas);
         } else if !self.freehand() {
             // Freehand ink has its own transparent surface during the drag.
             self.draw_drag(p, r);
@@ -315,7 +346,7 @@ impl Editor {
         p.fill(l.card, ROW_RADIUS, c.card);
         self.paint_image(p, l.canvas);
 
-        let width_label = if matches!(self.tool, Tool::Text | Tool::Mosaic) { tr("Size") } else { tr("Thickness") };
+        let width_label = if matches!(self.tool, Tool::Text | Tool::Mosaic | Tool::Eraser) { tr("Size") } else { tr("Thickness") };
         for (pair, label) in [(l.ink, tr("Colour")), (l.width, width_label)] {
             if let Some((r, well)) = pair {
                 p.fill(r, ROW_RADIUS, c.card);
@@ -372,7 +403,7 @@ impl Editor {
             };
             if save {
                 p.fill(r, 12., if hot { c.accent.mix(c.text, 0.14) } else { c.accent });
-            } else if button == Action::Width(self.width) {
+            } else if button == Action::Width(if self.tool == Tool::Eraser { self.eraser } else { self.width }) || button == Action::Smooth(self.smoothing) {
                 p.fill(r, 9.5, c.raised);
             } else if hot {
                 p.fill(r, 10., c.glow);
@@ -395,7 +426,13 @@ impl Editor {
                     }
                     q.cut_left(11.);
                     let weight = if selected || save { 600 } else { 400 };
-                    let label = if selecting && button == Action::Copy { tr("Copy image") } else { button.label() };
+                    let label = if save && self.saved_copy.is_some() {
+                        tr("Save")
+                    } else if selecting && button == Action::Copy {
+                        tr("Copy image")
+                    } else {
+                        button.label()
+                    };
                     let size = if p.measure(label, 13., weight) > q.w { 12. } else { 13. };
                     text(p, label, q, size, fg, Align::Left, weight);
                 }
@@ -436,6 +473,8 @@ impl Editor {
                         p.outline_ellipse(r.center(2. * radius + 5., 2. * radius + 5.), 1.6, c.accent);
                     }
                 }
+                Action::Smooth(i) => text(p, button.label(), r, 12., if self.smoothing == i { c.text } else { c.dim }, Align::Center, if self.smoothing == i { 600 } else { 400 }),
+                Action::Width(i) if self.tool == Tool::Eraser => text(p, &super::ERASERS[i].to_string(), r, 12., fg, Align::Center, 600),
                 Action::Width(i) => {
                     if self.tool == Tool::Text {
                         text(p, &[18, 28, 44, 68][i].to_string(), r, 12., fg, Align::Center, 600);
@@ -479,6 +518,9 @@ impl Editor {
             }
         } else {
             match self.tool {
+                Tool::Pen => tr("Smoothing").into(),
+                Tool::Eraser => tr("Erase marks without changing the photo.").into(),
+                Tool::Move => tr("Drag a mark or text to move it.").into(),
                 Tool::SelectText if self.reading.selection.active() => tr("F2 to edit. Ctrl + C to copy. Esc to clear.").into(),
                 Tool::SelectText => tr("Double-click a word to edit it. Drag to select text.").into(),
                 Tool::Text => tr("Click the image to type. Enter applies the text.").into(),
@@ -487,7 +529,7 @@ impl Editor {
                 _ => tr("Scroll to zoom. Hold Space and drag to pan.").into(),
             }
         };
-        let status = rect(x + 4., l.card.bottom() + 2., l.card.w - 8., 30.);
+        let status = rect(x + 4., l.card.bottom() + 2., l.card.w - if self.tool == Tool::Pen { 236. } else { 8. }, 30.);
         text(p, &hint, status, 12.5, if self.notice.is_some() { c.accent } else { c.dim }, Align::Left, 400);
     }
 }

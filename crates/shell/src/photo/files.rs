@@ -4,7 +4,11 @@ use smooth_platform::{
     image::{self, Pixels},
     util,
 };
-use std::{fs, path::Path, time::SystemTime};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use windows::core::*;
 use windows::Win32::{
     Foundation::*,
@@ -55,8 +59,51 @@ fn same_image(path: &Path, original: &str) -> bool {
     }
 }
 
-pub(super) fn save_as(hwnd: HWND, pixels: &Pixels, original: Option<&str>) -> Result<Option<String>> {
+/// The input path is never a quick-save target. Remember only a PNG that
+/// this editor instance wrote and verify its bytes before replacing it.
+pub(super) struct SavedCopy {
+    path: PathBuf,
+    size: u64,
+    digest: String,
+}
+
+impl SavedCopy {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn unchanged(&self) -> bool {
+        !self.digest.is_empty() && fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.size) && fs::read(&self.path).is_ok_and(|data| util::sha256(&data) == self.digest)
+    }
+
+    fn save(path: &Path, pixels: &Pixels, replace: bool, previous: Option<&Self>, original: Option<&str>) -> Result<Option<Self>> {
+        if previous.is_some() && !path.is_file() {
+            return Ok(None);
+        }
+        encode(path, pixels, |tmp| {
+            // Take the fingerprint from the encoded temporary file, not
+            // from the destination, which another program may already own.
+            let data = fs::read(tmp)?;
+            let saved = Self { path: path.to_owned(), size: data.len() as u64, digest: util::sha256(&data) };
+            drop(data);
+            if original.is_some_and(|p| same_image(path, p)) || previous.is_some_and(|prev| prev.path() != path || !prev.unchanged()) {
+                return Ok(None);
+            }
+            commit(tmp, path, replace)?;
+            Ok(Some(saved))
+        })
+    }
+}
+
+pub(super) fn save(hwnd: HWND, pixels: &Pixels, original: Option<&str>, previous: Option<&SavedCopy>) -> Result<Option<SavedCopy>> {
     let title = HSTRING::from(tr("Save a PNG copy"));
+    if let Some(copy) = previous {
+        if let Some(saved) = SavedCopy::save(copy.path(), pixels, true, Some(copy), original)? {
+            return Ok(Some(saved));
+        }
+        let warning = HSTRING::from(tr("The saved copy has changed or is missing. Choose a new file to keep your edits."));
+        unsafe { MessageBoxW(Some(hwnd), &warning, &title, MB_OK | MB_ICONWARNING) };
+    }
     loop {
         let selected = unsafe {
             let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
@@ -84,12 +131,25 @@ pub(super) fn save_as(hwnd: HWND, pixels: &Pixels, original: Option<&str>) -> Re
                 continue;
             }
         }
-        write_copy(path, pixels, replace)?;
-        return Ok(Some(name));
+        if let Some(saved) = SavedCopy::save(path, pixels, replace, None, original)? {
+            return Ok(Some(saved));
+        }
     }
 }
 
 pub(super) fn write_copy(path: &Path, pixels: &Pixels, replace: bool) -> Result<()> {
+    encode(path, pixels, |tmp| commit(tmp, path, replace).map(Some)).map(|_| ())
+}
+
+fn commit(tmp: &Path, path: &Path, replace: bool) -> Result<()> {
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace {
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    }
+    unsafe { MoveFileExW(&HSTRING::from(tmp.as_os_str()), &HSTRING::from(path.as_os_str()), flags) }
+}
+
+fn encode<T>(path: &Path, pixels: &Pixels, finish: impl FnOnce(&Path) -> Result<Option<T>>) -> Result<Option<T>> {
     if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
         return Err(E_INVALIDARG.into());
     }
@@ -97,14 +157,9 @@ pub(super) fn write_copy(path: &Path, pixels: &Pixels, replace: bool) -> Result<
     // program creates the requested name in the meantime, keep its file.
     let tmp = path.with_file_name(format!(".opal-{:?}.tmp", unsafe { CoCreateGuid()? }));
     drop(fs::File::create_new(&tmp)?);
-    let result = image::save_png(&tmp, pixels).and_then(|()| {
-        let mut flags = MOVEFILE_WRITE_THROUGH;
-        if replace {
-            flags |= MOVEFILE_REPLACE_EXISTING;
-        }
-        unsafe { MoveFileExW(&HSTRING::from(tmp.as_os_str()), &HSTRING::from(path.as_os_str()), flags) }
-    });
-    if result.is_err() {
+    let result = image::save_png(&tmp, pixels).and_then(|()| finish(&tmp));
+    if !matches!(&result, Ok(Some(_))) {
+        // A conflict leaves the encoded file at its temporary path.
         let _ = fs::remove_file(tmp);
     }
     result
@@ -144,7 +199,21 @@ mod tests {
         assert_eq!(load(name)?, p);
         write_copy(&path, &q, true)?;
         assert_eq!(load(name)?, q);
+        // Repeated saves update only the last exported PNG. Protect the
+        // original, as well as a replacement with the same byte length.
+        let saved = SavedCopy::save(&path, &p, true, None, None)?.unwrap();
+        assert!(SavedCopy::save(&path, &q, true, Some(&saved), Some(name))?.is_none());
+        assert_eq!(load(name)?, p);
+        let saved = SavedCopy::save(&path, &q, true, Some(&saved), None)?.unwrap();
+        assert_eq!(load(name)?, q);
+        let external = vec![17; saved.size as usize];
+        fs::write(&path, &external)?;
+        assert!(SavedCopy::save(&path, &p, true, Some(&saved), None)?.is_none());
+        assert_eq!(fs::read(&path)?, external);
         assert_eq!(fs::read_dir(&folder.0)?.count(), 1);
+        fs::remove_file(&path)?;
+        assert!(SavedCopy::save(&path, &p, true, Some(&saved), None)?.is_none());
+        assert_eq!(fs::read_dir(&folder.0)?.count(), 0);
         Ok(())
     }
 }
