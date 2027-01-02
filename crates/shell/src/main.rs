@@ -129,7 +129,7 @@ fn main() {
         return;
     }
     let lang = match first {
-        "" | "--try" | "--watch" | "--guard" | "--quit" | "--restore" | "--version" | "--handover" | taskbar::PLACE => system,
+        "" | "--try" | "--watch" | "--watch-pins" | "--guard" | "--quit" | "--restore" | "--version" | "--handover" | taskbar::PLACE => system,
         _ => smooth_core::config::Config::for_shell(&util::data_dir()).general.language.resolve(system),
     };
     i18n::set_language(lang);
@@ -150,7 +150,7 @@ fn main() {
             }
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
-        "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
+        "--watch" | "--watch-pins" => guard::watch(arg(1).parse().unwrap_or(0), first == "--watch-pins"),
         taskbar::PLACE => taskbar::place(&args[1..]),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
@@ -188,8 +188,8 @@ fn run(trial: bool) {
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
-        guard::start();
     }
+    guard::start(trial);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());

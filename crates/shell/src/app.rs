@@ -220,6 +220,7 @@ pub struct App {
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
+    pub focus_window: Option<crate::input::WindowTarget>,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
     /// Whose keyboard it was before a panel took it.
@@ -245,7 +246,7 @@ pub struct App {
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
-    pub switch_all: Vec<isize>,
+    pub switch_all: Vec<(isize, u32)>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -338,6 +339,7 @@ impl App {
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
+            focus_window: None,
             soft: false,
             before: 0,
             passing: None,
@@ -644,6 +646,10 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Look => {
+                // Some applications reset their topmost state without notifying the shell.
+                if self.st.wins.iter().any(|w| w.pass_clicks && !wins::pass_clicks_active(w.hwnd)) {
+                    self.windows();
+                }
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
@@ -942,7 +948,7 @@ impl App {
         }
     }
     /// Another window came to the front.
-    fn activated(&mut self) {
+    pub(crate) fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
@@ -1016,7 +1022,11 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
-            Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
+            Msg::Windows(wins::Change::Foreground) => {
+                self.tray_foreground(false);
+                // The shell hook may be unavailable, but the foreground event still fires.
+                self.activated();
+            }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
                 if self.replacing_taskbar() {
@@ -1551,13 +1561,17 @@ impl App {
             }
         }
         if tasks != st.tasks || list != st.wins {
+            if !self.switch_all.is_empty() {
+                crate::input::prune_switcher(&mut self.switch_all, &mut st.switch, &mut st.selected, &list);
+                self.dirty |= topic::VIEW;
+            }
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         if let Some(p) = &self.passing {
-            if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
+            if let Some(h) = self.st.wins.iter().find(|w| !w.pass_clicks && !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
             }
         }
@@ -1569,12 +1583,12 @@ impl App {
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
-            let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
+            let reaches = |w: &wins::Win| !w.pass_clicks && !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
             if self.st.bar_for(s.m.id).hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
-            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
+            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.pass_clicks && !w.minimized).map(|w| w.hwnd);
             if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
                 covered.push(s.m.id);
             }
@@ -1893,6 +1907,31 @@ impl App {
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
+    }
+    /// Closing a popup must not give the keyboard back to a passive window.
+    pub fn redirect_focus(&mut self, window: isize) {
+        let blocked = |h| h == window || wins::root_owner(h) == window;
+        let front = wins::foreground();
+        if blocked(self.before) || blocked(front) {
+            let next = self.st.wins.iter().find(|w| !w.minimized && !w.pass_clicks && w.hwnd != window && w.frame_pid != std::process::id() && wins::exists(w.hwnd));
+            self.before = next.map_or(0, |w| w.hwnd);
+            if blocked(front) && self.before != 0 {
+                wins::front(self.before);
+            }
+        }
+    }
+
+    /// Only standalone menus borrow the keyboard from another application.
+    pub fn dismiss_menu(&mut self) {
+        let standalone = self.shown.menu.is_some() && self.shown.panel.is_none();
+        self.close_menu();
+        if standalone {
+            let before = std::mem::take(&mut self.before);
+            let front = wins::foreground();
+            if before != 0 && !self.run.hands_off && self.screens.iter().any(|s| s.input == front) && wins::exists(before) {
+                wins::front(before);
+            }
+        }
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {

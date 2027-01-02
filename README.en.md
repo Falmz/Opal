@@ -156,6 +156,8 @@ For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. 
 
 **Always on top.** Right-click a running app and choose **Pin above other windows**. If the app has several windows, choose one from the list. You can also use the pin in each window preview. Enable **Settings → Bar → Islands → Always on top** for a dedicated button. Click to pin or unpin the active window, or right-click to choose a window. Opal releases only its own pins on exit.
 
+**Let clicks pass through.** Pin a window, then right-click its app icon in Opal and select **Let clicks pass through**. The window stays visible on top while the app underneath receives mouse clicks. Choose **Restore window input** to undo this. If the app has several windows or its icon is hidden, right-click the Opal bar and open **Always on top**. Each pinned window has its own switch. Unpinning a window or quitting Opal also restores input.
+
 **Liquid Glass.** Turn on **Settings → Appearance → Glass → Liquid Glass** for beveled edges and reflections on panels, menus, buttons, input fields and switches. App icons refract light at the edges while their centres stay sharp. The reflection follows the pointer across the bar and menus. You can keep your light or dark theme, background and custom colours. Turning off Windows animations disables the moving reflection.
 
 For a lens effect, choose **Wallpaper** as the background and adjust **Refraction**. With **Live** blur on Windows 11, the slider controls **Edge lighting** without distorting windows. Both modes share one setting from 0 to 100%. This effect is unavailable with **Solid** backgrounds or when Windows transparency is off.

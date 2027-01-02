@@ -100,7 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
-        What::PinWindows(_) | What::Menu(Menu::App(_)) => APPS | ICONS | VIEW,
+        What::PinWindows(_) | What::Menu(Menu::App(_) | Menu::Bar) => APPS | ICONS | VIEW,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(Page::Bar) => VIEW | EDIT | ICONS | UPDATE | APPS,

@@ -27,8 +27,12 @@ pub struct At {
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
-            self.close_menu();
+        if at.slot == Slot::Menu && !matches!(a, Act::PassClicks { .. }) {
+            if matches!(a, Act::SetTopmost { .. }) {
+                self.dismiss_menu();
+            } else {
+                self.close_menu();
+            }
         }
         match a {
             Act::None | Act::Slide(_) => {}
@@ -121,10 +125,41 @@ impl App {
                 }
             }
             Act::Window(h) => {
-                self.close(false);
+                if self.panel() == Some(&What::Switcher) {
+                    let valid = self.switch_target(h);
+                    self.end_switch();
+                    if !valid {
+                        return;
+                    }
+                } else {
+                    self.close(false);
+                }
                 wins::activate(h);
             }
+            Act::PassClicks { hwnd, pid, on } => {
+                let valid = pid != 0 && self.st.wins.iter().any(|w| w.hwnd == hwnd && w.frame_pid == pid && w.pin == Some(true)) && wins::pid(util::hwnd(hwnd)) == pid;
+                if valid && wins::set_pass_clicks(hwnd, on) {
+                    if on {
+                        self.redirect_focus(hwnd);
+                    }
+                } else {
+                    self.say(tr("Windows did not allow it"), tr("Let clicks pass through"));
+                }
+                if at.slot == Slot::Menu {
+                    self.dismiss_menu();
+                }
+                self.windows();
+                self.look_around();
+            }
             Act::SetTopmost { hwnd, pid, on } => {
+                // Only the bar pin follows foreground focus. A chooser or preview
+                // deliberately targets a window that may be in the background.
+                if at.slot == Slot::Bar(smooth_core::config::Island::AlwaysOnTop) {
+                    self.activated();
+                    if self.st.active != hwnd {
+                        return;
+                    }
+                }
                 // A preview can outlive its target. Never apply a stale click to another process.
                 if pid != 0 && self.st.wins.iter().any(|w| w.hwnd == hwnd && w.frame_pid == pid && w.pin.is_some()) && wins::pid(util::hwnd(hwnd)) == pid && wins::set_pinned(hwnd, on) {
                     if on {
@@ -478,7 +513,11 @@ impl App {
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {
-        let w = self.windows_of(id, monitor);
+        let windows = self.st.windows_on(id, monitor);
+        let w: Vec<_> = windows.iter().filter(|w| !w.pass_clicks).map(|w| w.hwnd).collect();
+        if w.is_empty() && !windows.is_empty() {
+            return self.open(What::PinWindows(id.to_owned()), Some(monitor), None);
+        }
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
@@ -506,7 +545,18 @@ impl App {
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
     fn show(&mut self, id: &str) {
         // On whatever screen it is.
-        let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
+        let mut all = Vec::new();
+        let mut passive = None;
+        for w in self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)) {
+            if w.pass_clicks {
+                passive = Some(w.monitor);
+            } else {
+                all.push(w.hwnd);
+            }
+        }
+        if all.is_empty() && passive.is_some() {
+            return self.open(What::PinWindows(id.to_owned()), passive, None);
+        }
         let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
             return self.launch(id.to_string(), false);
         };

@@ -8,12 +8,95 @@ fn owner(h: HWND) -> usize {
     unsafe { GetPropW(h, OWNER).0 as usize }
 }
 
+// Store only the bits we added. The guard runs in a different process and
+// must preserve the target's own layering, opacity and unrelated style changes.
+const ADDED: PCWSTR = w!("Opal.Topmost.PassClicks.Added");
+const PASS: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
+
+fn added(h: HWND) -> u32 {
+    unsafe { GetPropW(h, ADDED).0 as usize as u32 & PASS }
+}
+
+pub(super) fn passing(h: HWND) -> bool {
+    owner(h) == std::process::id() as usize && added(h) != 0
+}
+
+fn style(h: HWND) -> u32 {
+    unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 }
+}
+
+fn refresh(h: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
+    unsafe {
+        let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
+    }
+}
+
+fn restore_input(h: HWND, who: u32) -> bool {
+    let bits = added(h);
+    if bits == 0 {
+        return true;
+    }
+    if who == 0 || owner(h) != who as usize {
+        return false;
+    }
+    unsafe {
+        SetWindowLongW(h, GWL_EXSTYLE, (style(h) & !bits) as i32);
+        if style(h) & bits != 0 || owner(h) != who as usize {
+            return false;
+        }
+        let _ = RemovePropW(h, ADDED);
+    }
+    refresh(h);
+    added(h) == 0
+}
+
+pub fn pass_clicks_active(window: isize) -> bool {
+    pinned(window) && passing(hwnd(window))
+}
+
+pub fn set_pass_clicks(window: isize, on: bool) -> bool {
+    let who = std::process::id();
+    let h = hwnd(window);
+    if owner(h) != who as usize || hung(window) {
+        return false;
+    }
+    if !on {
+        return restore_input(h, who);
+    }
+    if !topmost(h) {
+        return false;
+    }
+    if added(h) != 0 {
+        return style(h) & PASS == PASS;
+    }
+    let original = style(h);
+    let bits = PASS & !original;
+    if bits == 0 {
+        return false;
+    }
+    unsafe {
+        // Mark the window before touching its styles, including for crash recovery.
+        if SetPropW(h, ADDED, Some(HANDLE(bits as usize as _))).is_err() {
+            return false;
+        }
+        SetWindowLongW(h, GWL_EXSTYLE, (original | PASS) as i32);
+        // Never call this on windows that already own their layered surface.
+        if style(h) & PASS != PASS || (bits & WS_EX_LAYERED.0 != 0 && SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA).is_err()) {
+            restore_input(h, who);
+            return false;
+        }
+    }
+    refresh(h);
+    true
+}
+
 fn topmost(h: HWND) -> bool {
-    unsafe { WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) }
+    style(h) & WS_EX_TOPMOST.0 != 0
 }
 
 fn forget(h: HWND, who: u32) {
-    if who != 0 && owner(h) == who as usize {
+    if who != 0 && owner(h) == who as usize && restore_input(h, who) {
         unsafe {
             let _ = RemovePropW(h, OWNER);
         }
@@ -27,6 +110,11 @@ pub fn pinned(h: isize) -> bool {
         return false;
     }
     if topmost(h) {
+        // A target may recreate its rendering surface and reset its styles.
+        // If it did, release the remaining bits instead of showing a stale switch.
+        if added(h) != 0 && style(h) & PASS != PASS {
+            restore_input(h, who);
+        }
         return true;
     }
     // The application itself turned off always-on-top.
@@ -68,6 +156,9 @@ fn change(h: HWND, who: u32, pin: bool) -> bool {
         return !topmost(h);
     }
     if owner(h) != who as usize {
+        return false;
+    }
+    if !pin && !restore_input(h, who) {
         return false;
     }
     if topmost(h) != pin {
@@ -141,13 +232,42 @@ mod tests {
         assert!(!set_pinned(id(existing.0), false));
         let mut before = RECT::default();
         unsafe { GetWindowRect(h, &mut before)? };
+        let initial = style(h);
+        assert!(!set_pass_clicks(id(h), true));
         assert!(change(h, who, true) && pinned(id(h)));
+        assert!(set_pass_clicks(id(h), true));
+        assert!(passing(h) && style(h) & PASS == PASS);
+        assert!(!restore_input(h, who + 1));
+        assert!(set_pass_clicks(id(h), false));
+        assert!(pinned(id(h)) && !passing(h));
+        assert!(set_pass_clicks(id(h), true));
         assert!(!change(h, who + 1, false));
         assert!(pinned(id(h)));
         assert!(set_pinned(id(h), false));
         assert!(!topmost(h) && owner(h) == 0);
+        assert_eq!(style(h), initial);
         assert!(change(h, who, true));
+        assert!(set_pass_clicks(id(h), true));
+        unsafe {
+            SetWindowLongW(h, GWL_EXSTYLE, (style(h) & !WS_EX_TRANSPARENT.0) as i32);
+        }
+        assert!(pinned(id(h)) && !passing(h));
+        assert_eq!(style(h) & PASS, 0);
+        assert!(set_pass_clicks(id(h), true));
+        let layered = make(WS_EX_LAYERED)?;
+        unsafe {
+            SetLayeredWindowAttributes(layered.0, COLORREF(0), 177, LWA_ALPHA)?;
+        }
+        assert!(change(layered.0, who, true) && set_pass_clicks(id(layered.0), true));
         release_pins(who);
+        assert_eq!(style(h), initial);
+        assert!(!passing(h) && !passing(layered.0));
+        assert_eq!(style(layered.0) & PASS, WS_EX_LAYERED.0);
+        let mut alpha = 0;
+        unsafe {
+            GetLayeredWindowAttributes(layered.0, None, Some(&mut alpha), None)?;
+        }
+        assert_eq!(alpha, 177);
         assert!(!topmost(h) && owner(h) == 0);
         assert!(topmost(existing.0) && owner(existing.0) == 0);
         let mut after = RECT::default();

@@ -826,3 +826,5 @@ Move down = Ниже
 Add to quick settings = Добавить в быстрые настройки
 Remove from quick settings = Убрать из быстрых настроек
 Record = Запись
+Let clicks pass through = Пропускать клики
+Restore window input = Вернуть управление окном

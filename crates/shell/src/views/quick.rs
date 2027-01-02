@@ -56,7 +56,18 @@ fn brightness_never_controls_a_different_screen() {
 }
 
 fn tile_height(st: &State) -> f32 {
-    st.cfg.quick_tiles.len().div_ceil(4).max(1) as f32 * 74.0 + 4.0
+    // The same space must fit the mixer heading, one application and the gap.
+    (st.cfg.quick_tiles.len().div_ceil(4) as f32 * 74.0 + 4.0).max(28.0 + 56.0 + 12.0)
+}
+
+fn controls_height(st: &State, ctx: Ctx) -> f32 {
+    144.0 + if brightness(st, ctx).is_some() { 96.0 } else { 48.0 }
+}
+
+fn scroll_controls(available: f32, controls: f32, rows: f32) -> bool {
+    // Keep one complete shortcut and both focus margins in view.
+    let remaining = available - controls;
+    remaining < rows && remaining < 66.0 + 2.0 * 24.0
 }
 
 fn tray_height(st: &State) -> f32 {
@@ -70,10 +81,7 @@ fn tray_height(st: &State) -> f32 {
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
-        Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            PAD * 2.0 + 144.0 + sliders * 48.0 + tile_height(st) + tray_height(st) + 36.0
-        }
+        Quick::Main => PAD * 2.0 + controls_height(st, ctx) + tile_height(st) + tray_height(st) + 36.0,
         Quick::EditTiles => 600.0,
         Quick::Capture => PAD * 2.0 + 48.0 + (TOOL_ROW + TOOL_GAP) * 3.0 + SHOT_TEXT_ROW,
         Quick::Wifi | Quick::Bluetooth => 440.0,
@@ -163,8 +171,8 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
-fn main(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+fn controls(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
     let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
@@ -222,18 +230,25 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
     toggle.role = Role::Toggle(st.mixer);
     toggle.tip = Some(label.into());
+}
 
+fn main(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(36.0);
-    // Keep Edit reachable even when all shortcuts are on a short display.
+    let top = controls_height(st, ui.ctx);
     let tiles = tile_height(st);
-    let tray_h = tray_height(st);
-    if tiles + tray_h > a.h + 0.5 {
+    let rows = tiles + tray_height(st);
+    let compact = scroll_controls(a.h, top, rows);
+    if !compact {
+        controls(ui, a.cut_top(top));
+    }
+    if compact || rows > a.h + 0.5 {
         let content = if st.mixer { 40.0 + session_height(st) } else { tiles };
-        ui.out.body = Some((a, content + tray_h));
+        ui.out.body = Some((a, content + tray_height(st) + if compact { top } else { 0.0 }));
     } else {
         let mut area = a.cut_top(tiles);
         if st.mixer {
-            ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+            ui.text(tr("Volume mixer"), area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
             area.cut_bottom(12.0);
             ui.out.body = Some((area, session_height(st)));
         } else {
@@ -440,7 +455,9 @@ fn capture(ui: &mut Ui, mut a: Rect) {
                 capture_icon(ui, tool, icon, accent);
                 ui.center(tool.label(), rect(r.x + 4.0, r.cy() + 13.0, r.w - 8.0, 19.0), 13.0, 600, c.text);
             } else {
-                ui.center(tool.label(), r.inset(4.0, 0.0), 13.0, 600, c.text);
+                let mut label = r.inset(4.0, 0.0);
+                label.cut_right(32.0);
+                ui.center(tool.label(), label, 13.0, 600, c.text);
             }
             let t = tool_tile(tool);
             let shown = ui.st.cfg.quick_tiles.contains(&t);
@@ -669,6 +686,10 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::EditTiles => edit_tiles(ui, a),
         Quick::Main if st.mixer && a.h == session_height(st) => sessions(ui, a),
         Quick::Main => {
+            let rows = if st.mixer { 40.0 + session_height(st) } else { tile_height(st) };
+            if a.h > rows + tray_height(st) + 0.5 {
+                controls(ui, a.cut_top(controls_height(st, ui.ctx)));
+            }
             if st.mixer {
                 ui.text(tr("Volume mixer"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
                 sessions(ui, a.cut_top(session_height(st)));
@@ -740,6 +761,27 @@ mod tests {
         assert_eq!(cfg.quick_tiles[last - 1], QuickTile::Record);
         apply(&mut cfg, show_tile(QuickTile::Record, false));
         assert!(!cfg.quick_tiles.contains(&QuickTile::Record));
+    }
+
+    #[test]
+    fn small_displays_scroll_controls_before_the_shortcuts_are_clipped() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::Ru, accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.quick_tiles = QuickTile::ALL.to_vec();
+        for monitor in [1, 2] {
+            st.screens = vec![smooth_platform::power::Screen { monitor: 1, level: 0.3 }];
+            for h in [320.0, 360.0, 384.0, 540.0, 1080.0] {
+                let ctx = Ctx { apps: 10, monitor, w: 640.0, h };
+                let available = size(&st, ctx, Quick::Main).1 - PAD * 2.0 - 36.0;
+                let top = controls_height(&st, ctx);
+                let compact = scroll_controls(available, top, tile_height(&st));
+                let viewport = if compact { available } else { available - top };
+                assert!(viewport >= 114.0);
+                assert_eq!(compact, h <= 384.0);
+            }
+        }
+        st.cfg.quick_tiles.clear();
+        assert!(tile_height(&st) - 40.0 >= session_height(&st));
     }
 
     #[test]

@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.25
+
+### Русский
+
+**Держите окно поверх других и работайте с тем, что под ним.**
+
+- Закрепите окно, снова нажмите правой кнопкой на значок программы в Opal и выберите «Пропускать клики». Окно останется на виду, а нажатия получит программа под ним.
+- Чтобы отключить режим, выберите «Вернуть управление окном». Если у программы несколько окон или её значок скрыт, нажмите правой кнопкой на панель Opal и откройте «Поверх окон». У каждого закреплённого окна свой переключатель.
+- Снятие закрепления и выход из Opal возвращают управление. Окно остаётся в списке, даже если программа очистила заголовок.
+- Alt+Tab в Opal теперь начинает переключение с активного окна и пропускает окна с включённым пропуском кликов.
+- При крупном масштабе быстрые настройки прокручиваются, а кнопка редактирования остаётся на виду. Исправили расположение подписей в меню «Снимок».
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.25/Opal.exe).
+
+### English
+
+**Keep a window in view while working in the app underneath.**
+
+- Pin a window, right-click its app icon in Opal again and choose “Let clicks pass through”. The window stays on top while clicks reach the app beneath it.
+- Choose “Restore window input” to turn the mode off. If the app has several windows or its icon is hidden, right-click the Opal bar and open “Always on top”. Each pinned window has its own switch.
+- Unpinning a window or quitting Opal restores input. Pinned windows stay in the list even when an app clears its title.
+- Opal’s Alt+Tab now starts from the active window and skips windows that let clicks pass through.
+- At large display scales, Quick settings scrolls while the edit button stays visible. Screen tool labels now leave space for the add button.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.25/Opal.exe).
+
 ## 0.7.24
 
 ### Русский

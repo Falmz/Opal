@@ -826,3 +826,5 @@ Move down = Przenieś w dół
 Add to quick settings = Dodaj do szybkich ustawień
 Remove from quick settings = Usuń z szybkich ustawień
 Record = Nagraj
+Let clicks pass through = Przepuszczaj kliknięcia
+Restore window input = Przywróć obsługę okna

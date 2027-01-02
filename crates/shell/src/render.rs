@@ -198,9 +198,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(Page::Typing)
         }
         "always-on-top" => What::Island(Island::AlwaysOnTop),
-        "pinned-windows" | "always-on-top-pinned" => {
-            st.wins.iter_mut().find(|w| w.hwnd == st.active)?.pin = Some(true);
-            if name == "pinned-windows" {
+        "pinned-windows" | "pass-clicks" | "always-on-top-pinned" => {
+            let win = st.wins.iter_mut().find(|w| w.hwnd == st.active)?;
+            win.pin = Some(true);
+            win.pass_clicks = name == "pass-clicks";
+            if name != "always-on-top-pinned" {
                 What::Widget(Island::AlwaysOnTop)
             } else {
                 What::Island(Island::AlwaysOnTop)
@@ -304,6 +306,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 pid: 1,
                 frame_pid: 1,
                 pin: Some(false),
+                pass_clicks: false,
                 minimized: true,
                 monitor: 1,
             });
@@ -366,9 +369,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
-        "menu-window" | "menu-pinned" => {
+        "menu-window" | "menu-pinned" | "menu-pass-clicks" => {
             st.wins.retain(|w| w.hwnd == 61 || st.owner.get(&w.hwnd).is_none_or(|id| id != "Notes"));
-            st.wins.iter_mut().find(|w| w.hwnd == 61)?.pin = Some(name == "menu-pinned");
+            let win = st.wins.iter_mut().find(|w| w.hwnd == 61)?;
+            win.pin = Some(name != "menu-window");
+            win.pass_clicks = name == "menu-pass-clicks";
             What::Menu(Menu::App("Notes".into()))
         }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -845,7 +850,18 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, liquid: bool) -> 
                 62 => sample("Recipes", "Рецепты"),
                 _ => sample("Ideas for the garden", "Идеи для сада"),
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, frame_pid: 1, pin: Some(false), minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win {
+                hwnd: *w,
+                title: title.into(),
+                aumid: t.id.clone(),
+                exe: String::new(),
+                pid: 1,
+                frame_pid: 1,
+                pin: Some(false),
+                pass_clicks: false,
+                minimized: w % 4 == 3,
+                monitor: 1,
+            });
         }
     }
     st.active = 21;
@@ -1005,8 +1021,7 @@ mod monitor_controls {
     use super::*;
     use smooth_core::config::Edge;
 
-    #[test]
-    fn settings_actions_edit_the_selected_display_not_the_host() -> Result<()> {
+    fn with_graphics(check: impl FnOnce(&Gfx) -> Result<()>) -> Result<()> {
         unsafe {
             RoInitialize(RO_INIT_SINGLETHREADED)?;
         }
@@ -1019,7 +1034,50 @@ mod monitor_controls {
         let _apartment = Apartment;
         let _queue =
             unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
-        let gfx = Gfx::new()?;
+        check(Gfx::new()?.as_ref())
+    }
+
+    #[test]
+    fn compact_quick_settings_keep_the_footer_and_scroll_all_shortcuts() -> Result<()> {
+        with_graphics(|gfx| {
+            let mut st = State::new(Default::default(), os::util::system_look());
+            st.cfg.quick_tiles = smooth_core::config::QuickTile::ALL.to_vec();
+            st.screens.push(os::power::Screen { monitor: 1, level: 0.5 });
+            let ctx = Ctx { apps: 0, monitor: 1, w: 568., h: 320. };
+            let what = What::Quick(Quick::Main);
+            for mixer in [false, true] {
+                st.mixer = mixer;
+                let mut chrome = Out::default();
+                gfx.offscreen(384, 296, 1., |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::draw(&mut ui, &what);
+                    chrome = ui.out;
+                })?;
+                let (viewport, height) = chrome.body.unwrap();
+                assert!(viewport.h >= 114.0 && height > viewport.h);
+                let edit = chrome.spots.iter().find(|s| matches!(s.act, Act::Open(What::Quick(Quick::EditTiles)))).unwrap();
+                assert!(edit.r.y >= viewport.bottom() && edit.r.bottom() <= 296.0);
+                let mut body = Out::default();
+                gfx.offscreen(viewport.w as u32, height as u32, 1., |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    views::body(&mut ui, &what);
+                    body = ui.out;
+                })?;
+                assert!(body.spots.iter().any(|s| matches!(s.act, Act::Slide(Slide::Brightness(1)))));
+                assert!(body.spots.iter().any(|s| matches!(s.act, Act::Mixer)));
+                assert!(body.spots.iter().all(|s| s.r.y >= 0.0 && s.r.bottom() <= height));
+                assert_eq!(body.spots.iter().filter(|s| matches!(s.act, Act::Capture(_))).count(), if mixer { 0 } else { Capture::ALL.len() });
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn settings_actions_edit_the_selected_display_not_the_host() -> Result<()> {
+        with_graphics(check_monitor_settings)
+    }
+
+    fn check_monitor_settings(gfx: &Gfx) -> Result<()> {
         let mut st = State::new(Default::default(), os::util::system_look());
         st.bar_displays = (1..=4).map(|id| BarDisplay { id, name: "Monitor".into(), key: format!("screen-{id}"), width: 1920, height: 1080, primary: id == 1 }).collect();
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920., h: 1080. };

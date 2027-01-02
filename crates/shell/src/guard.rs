@@ -17,8 +17,8 @@ fn spawn(how: &str, pid: u32) {
         let _ = Command::new(exe).args([how, &pid.to_string()]).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
 }
-pub fn start() {
-    spawn("--guard", std::process::id());
+pub fn start(trial: bool) {
+    spawn(if trial { "--watch-pins" } else { "--guard" }, std::process::id());
 }
 /// The guard is started by a process that ends at once. That way it belongs to nobody, and
 /// "End process tree" in Task Manager does not reach it.
@@ -27,10 +27,13 @@ pub fn detach(pid: u32) {
 }
 
 /// The guard itself.
-pub fn watch(pid: u32) {
+pub fn watch(pid: u32, pins_only: bool) {
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return taskbar::restore();
+            if !pins_only {
+                taskbar::restore();
+            }
+            return;
         };
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
@@ -43,6 +46,9 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    if pins_only {
+        return;
+    }
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         taskbar::restore();

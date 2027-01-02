@@ -56,6 +56,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 if let Some(on) = w.pin {
                     let label = if on { tr("Stop keeping on top") } else { tr("Pin above other windows") };
                     v.push(i(if on { g::UNPIN } else { g::WINDOW }, label, Act::SetTopmost { hwnd: w.hwnd, pid: w.frame_pid, on: !on }));
+                    if on {
+                        let label = if w.pass_clicks { tr("Restore window input") } else { tr("Let clicks pass through") };
+                        v.push(i(if w.pass_clicks { g::CHECK } else { g::LOCK }, label, Act::PassClicks { hwnd: w.hwnd, pid: w.frame_pid, on: !w.pass_clicks }));
+                    }
                 }
             } else if targets.iter().any(|w| w.pin.is_some()) {
                 v.push(i(g::WINDOW, tr("Pin above other windows"), Act::Open(What::PinWindows(id.clone()))));
@@ -101,6 +105,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![];
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Opal"), Act::Open(What::Update)), None];
+            }
+            if st.wins.iter().any(|w| w.pin == Some(true)) {
+                v.push(i(g::PIN, tr("Always on top"), Act::Open(What::Widget(smooth_core::config::Island::AlwaysOnTop))));
             }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -199,15 +206,31 @@ fn pin_commands_target_the_frame_or_offer_only_the_apps_windows() {
     let menu = Menu::App("Notes".into());
     let actions = |st: &State| items(st, 1, &menu).into_iter().flatten().map(|item| item.act);
     st.owner.insert(7, "Notes".into());
-    st.wins.push(smooth_platform::wins::Win { hwnd: 7, frame_pid: 101, pid: 88, title: "Doc".into(), aumid: "Notes".into(), exe: String::new(), minimized: false, monitor: 1, pin: Some(false) });
+    st.wins.push(smooth_platform::wins::Win {
+        hwnd: 7,
+        frame_pid: 101,
+        pid: 88,
+        title: "Doc".into(),
+        aumid: "Notes".into(),
+        exe: String::new(),
+        minimized: false,
+        monitor: 1,
+        pin: Some(false),
+        pass_clicks: false,
+    });
     assert!(actions(&st).any(|a| matches!(a, Act::SetTopmost { hwnd: 7, pid: 101, on: true })));
     assert!(actions(&st).any(|a| matches!(a, Act::Pin(_))));
+    assert!(!actions(&st).any(|a| matches!(a, Act::PassClicks { .. })));
     st.wins[0].pin = Some(true);
+    assert!(actions(&st).any(|a| matches!(a, Act::PassClicks { hwnd: 7, pid: 101, on: true })));
+    st.wins[0].pass_clicks = true;
+    assert!(actions(&st).any(|a| matches!(a, Act::PassClicks { hwnd: 7, pid: 101, on: false })));
+    st.wins[0].pass_clicks = false;
     assert!(actions(&st).any(|a| matches!(a, Act::SetTopmost { hwnd: 7, on: false, .. })));
     st.wins[0].pin = None;
     assert!(!actions(&st).any(|a| matches!(a, Act::SetTopmost { .. })));
     st.owner.insert(8, "Notes".into());
-    st.wins.push(smooth_platform::wins::Win { hwnd: 8, pin: Some(false), ..st.wins[0].clone() });
+    st.wins.push(smooth_platform::wins::Win { hwnd: 8, pin: Some(false), pass_clicks: false, ..st.wins[0].clone() });
     assert!(actions(&st).any(|a| matches!(a, Act::Open(What::PinWindows(id)) if id == "Notes")));
     assert!(!actions(&st).any(|a| matches!(a, Act::SetTopmost { .. })));
 }

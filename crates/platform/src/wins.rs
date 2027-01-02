@@ -1,6 +1,6 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
 mod topmost;
-pub use topmost::{can_pin, pinned, release_pins, set_pinned};
+pub use topmost::{can_pin, pass_clicks_active, pinned, release_pins, set_pass_clicks, set_pinned};
 
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
@@ -36,6 +36,7 @@ pub struct Win {
     pub frame_pid: u32,
     /// None for windows whose topmost state is managed elsewhere.
     pub pin: Option<bool>,
+    pub pass_clicks: bool,
     pub minimized: bool,
     pub monitor: isize,
 }
@@ -86,10 +87,12 @@ fn on_taskbar(h: HWND, ex: WINDOW_EX_STYLE) -> bool {
         if !IsWindowVisible(h).as_bool() {
             return false;
         }
-        if click_through(ex) {
+        // Keep a way back to the controls for our own non-interactive windows.
+        let managed = (click_through(ex) || ex.contains(WS_EX_NOACTIVATE)) && topmost::passing(h);
+        if click_through(ex) && !managed {
             return false;
         }
-        let forced = ex.contains(WS_EX_APPWINDOW);
+        let forced = ex.contains(WS_EX_APPWINDOW) || managed;
         if !forced && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
             return false;
         }
@@ -151,21 +154,31 @@ impl Lister {
                 if !on_taskbar(h, ex) {
                     return None;
                 }
-                let t = title(id(h));
-                if t.is_empty() {
+                let ours = pinned(id(h));
+                let mut t = title(id(h));
+                if !ours && t.trim().is_empty() {
                     return None;
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                // A player can clear its caption mid-stream. Keep the controls
+                // available even if the user cannot click the window itself.
+                if t.trim().is_empty() {
+                    t = file_stem(&o.exe);
+                    if t.is_empty() {
+                        t = class(h);
+                    }
+                }
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
                 let frame_pid = pid(h);
-                let pin = if frame_pid == std::process::id() || ex.contains(WS_EX_NOACTIVATE) || ex.contains(WS_EX_TOOLWINDOW) || root_owner(id(h)) != id(h) {
-                    None
-                } else if pinned(id(h)) {
+                let pass_clicks = ours && topmost::passing(h);
+                let pin = if ours {
                     Some(true)
+                } else if frame_pid == std::process::id() || ex.contains(WS_EX_NOACTIVATE) || ex.contains(WS_EX_TOOLWINDOW) || root_owner(id(h)) != id(h) {
+                    None
                 } else {
                     (!ex.contains(WS_EX_TOPMOST)).then_some(false)
                 };
-                Some(Win { frame_pid, pin, hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                Some(Win { frame_pid, pin, pass_clicks, hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
@@ -190,6 +203,9 @@ pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
 pub fn activate(h: isize) {
+    if topmost::passing(hwnd(root_owner(h))) {
+        return;
+    }
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
@@ -203,6 +219,9 @@ pub fn activate(h: isize) {
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
+    if topmost::passing(hwnd(root_owner(h))) {
+        return;
+    }
     crate::util::earn_foreground();
     unsafe {
         // Bring its open dialog, if there is one.

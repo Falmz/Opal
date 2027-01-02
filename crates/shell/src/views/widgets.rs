@@ -27,7 +27,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
-        What::PinWindows(_) | What::Widget(Island::AlwaysOnTop) => (376.0, (PAD * 2.0 + 34.0 + pinnable(st, w, ctx.monitor).len().clamp(1, 7) as f32 * 48.0).min(max)),
+        What::PinWindows(_) | What::Widget(Island::AlwaysOnTop) => (376.0, (PAD * 2.0 + 34.0 + pin_height(&pinnable(st, w, ctx.monitor)).clamp(48.0, 384.0)).min(max)),
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -143,11 +143,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::AlwaysOnTop => {
             title(ui, &mut a, tr("Always on top"), "");
             a.cut_top(4.0);
-            let count = pinnable(st, w, ui.ctx.monitor).len();
-            if count == 0 {
+            let windows = pinnable(st, w, ui.ctx.monitor);
+            if windows.is_empty() {
                 ui.center(tr("No windows to pin"), a, 13.0, 400, c.dim);
             } else {
-                ui.out.body = Some((a, count as f32 * 48.0));
+                ui.out.body = Some((a, pin_height(&windows)));
             }
         }
         Island::Wallpaper => {
@@ -597,7 +597,12 @@ fn app_windows(ui: &mut Ui, id: &str) {
         if on {
             ui.material(r, 15.0, c.accent.alpha(0.18));
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+        if w.pass_clicks {
+            let spot = ui.spot(r, &w.title, 15.0, Act::Open(What::PinWindows(id.to_owned())));
+            spot.tip = Some(tr("Restore window input").into());
+        } else {
+            ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+        }
         preview(ui, w, r, true, player);
     }
 }
@@ -635,6 +640,18 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
 }
 
+fn pin_row(win: &Win) -> f32 {
+    if win.pin == Some(true) {
+        84.0
+    } else {
+        48.0
+    }
+}
+
+fn pin_height(windows: &[&Win]) -> f32 {
+    windows.iter().map(|win| pin_row(win)).sum()
+}
+
 fn pinnable<'a>(st: &'a State, what: &What, monitor: isize) -> Vec<&'a Win> {
     let mut windows = if let What::PinWindows(id) = what { st.windows_on(id, monitor) } else { st.wins.iter().collect() };
     windows.retain(|w| w.pin.is_some());
@@ -649,8 +666,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         let mut windows = pinnable(st, w, ui.ctx.monitor);
         windows.sort_unstable_by_key(|w| (w.pid, w.hwnd));
         for win in windows {
-            let r = a.cut_top(48.0).inset(0.0, 2.0);
-            ui.material(r, 12.0, ui.c.card);
+            let mut card = a.cut_top(pin_row(win)).inset(0.0, 2.0);
+            ui.material(card, 12.0, ui.c.card);
+            let r = card.cut_top(44.0);
             let mut row = r.inset(12.0, 0.0);
             if let Some(id) = st.owner.get(&win.hwnd) {
                 ui.picture(&IconRef::App(id.clone()), row.cut_left(34.0).center(24.0, 24.0));
@@ -659,6 +677,14 @@ pub fn body(ui: &mut Ui, w: &What) {
             ui.text(&win.title, row, 13.0, 500, ui.c.text);
             let on = win.pin == Some(true);
             ui.toggle(r, 12.0, 12.0, on, &win.title, Act::SetTopmost { hwnd: win.hwnd, pid: win.frame_pid, on: !on });
+            if on {
+                let label = tr("Let clicks pass through");
+                let mut text = card.inset(12.0, 0.0);
+                text.cut_right(52.0);
+                ui.p.icon(g::LOCK, text.cut_left(34.0), 13.0, if win.pass_clicks { ui.c.text } else { ui.c.dim });
+                ui.text(label, text, 12.5, 400, ui.c.dim);
+                ui.toggle(card, 12.0, 12.0, win.pass_clicks, &format!("{label} · {}", win.title), Act::PassClicks { hwnd: win.hwnd, pid: win.frame_pid, on: !win.pass_clicks });
+            }
         }
         return;
     }
@@ -706,7 +732,18 @@ mod tests {
         let mut st =
             State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, frame_pid: 1, pin: Some(false), minimized: false, monitor: 1 });
+        st.wins.push(Win {
+            hwnd: 1,
+            title: "Other.exe".into(),
+            aumid: "Player.Id".into(),
+            exe: r"C:\Apps\Player.exe".into(),
+            pid: 1,
+            frame_pid: 1,
+            pin: Some(false),
+            pass_clicks: false,
+            minimized: false,
+            monitor: 1,
+        });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
@@ -718,6 +755,7 @@ mod tests {
         let mut st = example();
         st.wins.push(Win { hwnd: 2, pin: Some(true), minimized: true, ..st.wins[0].clone() });
         st.wins.push(Win { hwnd: 3, pin: None, ..st.wins[0].clone() });
+        assert_eq!(pin_height(&pinnable(&st, &What::Widget(Island::AlwaysOnTop), 1)), 132.0);
         let handles = |what| pinnable(&st, &what, 1).into_iter().map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!(handles(What::Widget(Island::AlwaysOnTop)), [1, 2]);
         assert_eq!(handles(What::PinWindows("Player".into())), [1]);

@@ -18,6 +18,52 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// EnumWindows is in Z order. A pinned window may precede the active
+/// one, so start Alt+Tab with the active window, keeping the rest in order.
+fn switch_order(windows: &[wins::Win], active: isize) -> Vec<(isize, u32)> {
+    let mut order: Vec<_> = windows.iter().filter(|w| !w.pass_clicks).map(|w| (w.hwnd, w.frame_pid)).collect();
+    if let Some(i) = order.iter().position(|&(h, _)| h == active) {
+        order[..=i].rotate_right(1);
+    }
+    order
+}
+
+/// Keep the original order and filter while the user holds Alt.
+pub(crate) fn prune_switcher(all: &mut Vec<(isize, u32)>, shown: &mut Vec<isize>, selected: &mut usize, windows: &[wins::Win]) {
+    let old = shown.get(*selected).copied();
+    all.retain(|&(h, pid)| windows.iter().any(|w| w.hwnd == h && w.frame_pid == pid && !w.pass_clicks));
+    shown.retain(|h| all.iter().any(|(id, _)| id == h));
+    *selected = old.and_then(|h| shown.iter().position(|id| *id == h)).unwrap_or_else(|| (*selected).min(shown.len().saturating_sub(1)));
+}
+
+/// A repaint can reuse a slot and label for another window while the mouse is down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowTarget {
+    Pin(isize, u32, bool),
+    PassClicks(isize, u32, bool),
+    Activate(isize),
+    Close(isize),
+}
+
+impl WindowTarget {
+    fn of(action: &Act) -> Option<Self> {
+        match *action {
+            Act::SetTopmost { hwnd, pid, on } => Some(Self::Pin(hwnd, pid, on)),
+            Act::PassClicks { hwnd, pid, on } => Some(Self::PassClicks(hwnd, pid, on)),
+            Act::Window(hwnd) => Some(Self::Activate(hwnd)),
+            Act::CloseWindow(hwnd) => Some(Self::Close(hwnd)),
+            _ => None,
+        }
+    }
+
+    fn same_control(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::PassClicks(h, p, _), Self::PassClicks(other, pid, _)) | (Self::Pin(h, p, _), Self::Pin(other, pid, _)) => h == other && p == pid,
+            _ => self == other,
+        }
+    }
+}
+
 /// What the held mouse button is doing. Screens are given by their input window.
 pub enum Grab {
     None,
@@ -28,6 +74,7 @@ pub enum Grab {
         place: Place,
         label: String,
         target: Option<String>,
+        window: Option<WindowTarget>,
         button: Button,
         x: f32,
         y: f32,
@@ -121,7 +168,7 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, drag, button, window, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
@@ -146,6 +193,9 @@ impl App {
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
                         let Some((Act::Window(win), r)) = self.screens[n].spot(Slot::Pop, place).map(|(s, r)| (s.act.clone(), r)) else { return };
+                        if *window != Some(WindowTarget::Activate(win)) {
+                            return;
+                        }
                         let home = self.screens[n].nest(&self.st).unwrap_or_default();
                         self.feel(n, Slot::Pop, place, None);
                         self.close(false);
@@ -358,7 +408,7 @@ impl App {
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
-            self.close_menu();
+            self.dismiss_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
         }
@@ -399,7 +449,7 @@ impl App {
                 }
                 self.feel(n, slot, place, Some((x, y)));
                 let target = crate::search::target(&self.st, &spot.act).map(str::to_owned);
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), target, button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), target, window: WindowTarget::of(&spot.act), button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
@@ -437,13 +487,13 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, target, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, target, window, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label || crate::search::target(&self.st, &spot.act) != target.as_deref() {
+                if hit != Some((slot, Some(place))) || spot.label != label || WindowTarget::of(&spot.act) != window || crate::search::target(&self.st, &spot.act) != target.as_deref() {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -786,7 +836,7 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
-            VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if menu => return self.dismiss_menu(),
             VK_ESCAPE | VK_BACK if !menu && matches!(self.panel(), Some(What::Quick(Quick::Capture | Quick::EditTiles))) => {
                 let monitor = self.shown.panel.as_ref().map(|p| p.monitor);
                 self.open(What::Quick(Quick::Main), monitor, None);
@@ -936,10 +986,14 @@ impl App {
             }
         }
         self.focus = f;
+        self.focus_window = None;
         if let Some((w, slot, p)) = f {
             if let Some(n) = self.index(w) {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
-                self.focus_name = self.screens[n].spot(slot, p).map(|s| s.0.label.clone()).unwrap_or_default();
+                if let Some((spot, _)) = self.screens[n].spot(slot, p) {
+                    self.focus_name.clone_from(&spot.label);
+                    self.focus_window = WindowTarget::of(&spot.act);
+                }
             }
         }
         crate::uia::focused(self);
@@ -987,8 +1041,26 @@ impl App {
                 }
             }
         } else if let Some((w, slot, p)) = self.focus {
-            let there = self.index(w).is_some_and(|n| self.screens[n].spot(slot, p).is_some());
-            self.show_focus(there.then_some((w, slot, p)));
+            let next = self.index(w).and_then(|n| self.screens[n].surface(slot)).and_then(|s| {
+                let editor = s.what == What::Quick(Quick::EditTiles);
+                let matches = |p| {
+                    s.page.spot(p).is_some_and(|spot| match (self.focus_window, WindowTarget::of(&spot.act)) {
+                        (Some(old), Some(new)) => old.same_control(new),
+                        (None, None) => !editor || spot.label == self.focus_name,
+                        _ => false,
+                    })
+                };
+                if matches(p) {
+                    Some(p)
+                } else if editor || self.focus_window.is_some() {
+                    // Follow the same arrow after a reorder. At either end the arrow
+                    // disappears, so a repeated Enter cannot move a different tile.
+                    s.page.order().into_iter().find(|&place| matches(place))
+                } else {
+                    None
+                }
+            });
+            self.show_focus(next.map(|place| (w, slot, place)));
         }
         if let (Some((w, x, y)), Grab::None) = (self.pointer, &self.grab) {
             if let Some(n) = self.index(w) {
@@ -1056,26 +1128,33 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() {
+                if self.switch_all.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
+                    self.switch_all = switch_order(&self.st.wins, self.st.active);
+                    self.st.switch = self.switch_all.iter().map(|&(h, _)| h).collect();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
+                    if !back && self.st.switch.first() != Some(&self.st.active) {
+                        return;
+                    }
                 }
                 self.choose(if back { -1 } else { 1 });
             }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
+                let to = self.st.switch.get(self.st.selected).copied().filter(|&h| self.switch_target(h));
                 self.end_switch();
                 if let Some(h) = to {
                     wins::activate(h);
                 }
             }
         }
+    }
+    pub(crate) fn switch_target(&self, h: isize) -> bool {
+        let pid = wins::pid(util::hwnd(h));
+        pid != 0 && self.switch_all.contains(&(h, pid)) && !wins::pass_clicks_active(h)
     }
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
@@ -1107,9 +1186,11 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
+                    if self.switch_target(h) {
+                        wins::close(h);
+                    }
                     self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
+                    self.switch_all.retain(|&(id, _)| id != h);
                     self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
                     self.dirty |= topic::VIEW;
                 }
@@ -1155,7 +1236,7 @@ impl App {
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return false };
             q.is_empty() || matcher.score(&w.title).is_some() || st.owner.get(h).is_some_and(|o| matcher.score(&st.app_name(o)).is_some())
         };
-        let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
+        let v: Vec<isize> = self.switch_all.iter().map(|&(h, _)| h).filter(fits).collect();
         self.st.switch = v;
         self.st.selected = 0;
         self.dirty |= topic::VIEW | topic::EDIT;
@@ -1252,6 +1333,53 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_tab_starts_at_the_foreground_and_preserves_a_filtered_selection() {
+        let window = |hwnd, pass_clicks| wins::Win {
+            hwnd,
+            frame_pid: 7,
+            pid: 7,
+            title: String::new(),
+            exe: String::new(),
+            aumid: String::new(),
+            minimized: false,
+            monitor: 1,
+            pin: Some(hwnd <= 2),
+            pass_clicks,
+        };
+        let mut windows = [window(1, false), window(2, true), window(3, false), window(4, false)];
+        let mut all = switch_order(&windows, 3);
+        assert_eq!(all, [(3, 7), (1, 7), (4, 7)]);
+        let mut shown = vec![1, 4];
+        let mut selected = 1;
+        windows[0].pass_clicks = true;
+        prune_switcher(&mut all, &mut shown, &mut selected, &windows);
+        assert_eq!(shown, [4]);
+        assert_eq!(selected, 0);
+        windows[3].frame_pid = 8;
+        prune_switcher(&mut all, &mut shown, &mut selected, &windows);
+        assert!(shown.is_empty());
+        assert_eq!(all, [(3, 7)]);
+        assert_eq!(selected, 0);
+    }
+
+    #[test]
+    fn repaint_cannot_retarget_window_clicks() {
+        let pin = |hwnd, pid, on| WindowTarget::of(&Act::SetTopmost { hwnd, pid, on }).unwrap();
+        let pressed = pin(10, 4, true);
+        let passive = |hwnd, pid, on| WindowTarget::of(&Act::PassClicks { hwnd, pid, on }).unwrap();
+        assert!(!pressed.same_control(passive(10, 4, true)));
+        assert!(passive(10, 4, true).same_control(passive(10, 4, false)));
+        assert_ne!(passive(10, 4, true), passive(11, 4, true));
+        assert_ne!(pressed, pin(11, 4, true));
+        assert_ne!(pressed, pin(10, 5, true));
+        assert_ne!(pressed, pin(10, 4, false));
+        assert!(pressed.same_control(pin(10, 4, false)));
+        assert!(!pressed.same_control(pin(11, 4, true)));
+        assert_ne!(WindowTarget::of(&Act::Window(10)), WindowTarget::of(&Act::CloseWindow(10)));
+        assert_ne!(WindowTarget::of(&Act::CloseWindow(10)), WindowTarget::of(&Act::CloseWindow(11)));
+    }
 
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {
