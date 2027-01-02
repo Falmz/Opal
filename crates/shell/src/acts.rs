@@ -49,7 +49,9 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.bar_for(at.monitor).floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (self.st.bar_for(at.monitor).floating_panels && panel_owner(&w).is_some()
+                        || matches!(w, What::Widget(smooth_core::config::Island::Apps | smooth_core::config::Island::AlwaysOnTop)))
+                    .then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -121,6 +123,19 @@ impl App {
             Act::Window(h) => {
                 self.close(false);
                 wins::activate(h);
+            }
+            Act::SetTopmost { hwnd, pid, on } => {
+                // A preview can outlive its target. Never apply a stale click to another process.
+                if pid != 0 && self.st.wins.iter().any(|w| w.hwnd == hwnd && w.frame_pid == pid && w.pin.is_some()) && wins::pid(util::hwnd(hwnd)) == pid && wins::set_pinned(hwnd, on) {
+                    if on {
+                        for screen in &self.screens {
+                            screen.raise();
+                        }
+                    }
+                } else {
+                    self.say(tr("Windows did not allow it"), tr("Always on top"));
+                }
+                self.windows();
             }
             Act::CloseWindow(h) => {
                 wins::close(h);

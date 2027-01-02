@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru] [icons=original|opal|wallpaper|accent] [engine] [engine-theme] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [en|pl|ru] [icons=original|opal|wallpaper|accent] [engine] [engine-theme] [icon-size=26] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 /// Add 'liquid' and optionally 'refraction=0..100' to preview Liquid Glass.
 pub fn run(args: &[String]) -> Result<()> {
@@ -63,7 +63,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 _ => Preview::Markup,
             };
             let path = args.get(1).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
-            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, mode);
+            return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, has("liquid"), mode);
         }
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), has("liquid"));
         let style = match val("icons") {
@@ -74,6 +74,10 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         st.cfg.bar.icon_style = style;
         let opacity = |key| val(key).and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+        if let Some(size) = val("icon-size").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) {
+            use smooth_core::config::Bar;
+            st.cfg.bar.icon_size = size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round();
+        }
         st.cfg.bar.icon_opacity = opacity("icon-opacity");
         st.cfg.bar.panel_opacity = opacity("panel-opacity");
         st.cfg.look.wallpaper_engine = has("engine-theme");
@@ -193,6 +197,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Settings(Page::Typing)
         }
+        "always-on-top" => What::Island(Island::AlwaysOnTop),
+        "pinned-windows" | "always-on-top-pinned" => {
+            st.wins.iter_mut().find(|w| w.hwnd == st.active)?.pin = Some(true);
+            if name == "pinned-windows" {
+                What::Widget(Island::AlwaysOnTop)
+            } else {
+                What::Island(Island::AlwaysOnTop)
+            }
+        }
         "apps" | "settings-icons" => {
             // Use built-in desktop icons where demo app IDs may not be installed.
             for (index, path) in
@@ -283,11 +296,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
-            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            st.wins.push(os::wins::Win {
+                hwnd: 401,
+                title: "Northern Lights – The Quiet Hours".into(),
+                aumid: id.into(),
+                exe: String::new(),
+                pid: 1,
+                frame_pid: 1,
+                pin: Some(false),
+                minimized: true,
+                monitor: 1,
+            });
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "quick-edit" => What::Quick(Quick::EditTiles),
+        "quick-all" => {
+            st.cfg.quick_tiles = smooth_core::config::QuickTile::ALL.to_vec();
+            What::Quick(Quick::Main)
+        }
         "capture" => What::Quick(Quick::Capture),
         "capture-ocr" => {
             st.cfg.alerts.shot_text = true;
@@ -338,6 +366,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-window" | "menu-pinned" => {
+            st.wins.retain(|w| w.hwnd == 61 || st.owner.get(&w.hwnd).is_none_or(|id| id != "Notes"));
+            st.wins.iter_mut().find(|w| w.hwnd == 61)?.pin = Some(name == "menu-pinned");
+            What::Menu(Menu::App("Notes".into()))
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -521,7 +554,10 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| {
+                    p.bar_contrast(panel_opacity(&st, &what, ctx.monitor));
+                    draw_sprite(p, &st.pal, &s.draw, p.area())
+                })?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -809,7 +845,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, liquid: bool) -> 
                 62 => sample("Recipes", "Рецепты"),
                 _ => sample("Ideas for the garden", "Идеи для сада"),
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, frame_pid: 1, pin: Some(false), minimized: w % 4 == 3, monitor: 1 });
         }
     }
     st.active = 21;

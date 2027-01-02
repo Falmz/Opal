@@ -139,6 +139,29 @@ mod tests {
                 glass.style(&refracted, &liquid)?;
                 assert_eq!(glass.lens.borrow().as_ref().unwrap().Children()?.Count()?, 4);
             }
+            for material in [&original, &liquid] {
+                for background in [Backdrop::Solid, Backdrop::Live, Backdrop::Wallpaper(wall.brush().cast()?)] {
+                    let style = GlassStyle::new(&gfx, background, scale, 0.6)?.with_refraction(&gfx, 75);
+                    glass.style(&style, material)?;
+                    glass.reflect(Some((76., 24.)))?;
+                    for opacity in [0., 0.25, 0.5, 0.75, 1.] {
+                        glass.set_background_opacity(opacity)?;
+                        assert_eq!(glass.backdrop.Opacity()?, opacity);
+                        assert_eq!(glass.shadow.Opacity()?, opacity);
+                        assert_eq!(glass.tint.Opacity()?, opacity);
+                        assert_eq!(glass.rim.Opacity()?, opacity);
+                        assert_eq!(glass.frost.borrow().as_ref().unwrap().Opacity()?, opacity);
+                        if let Some(lens) = &*glass.lens.borrow() {
+                            assert_eq!(lens.Opacity()?, opacity);
+                        }
+                        if let Some(light) = &*glass.reflection.borrow() {
+                            assert_eq!(light.sprite.Opacity()?, opacity);
+                        }
+                        assert_eq!(glass.content.Opacity()?, 1.);
+                        assert_eq!(glass.above.Opacity()?, 1.);
+                    }
+                }
+            }
             glass.set_background_opacity(0.)?;
             assert_eq!(glass.lens.borrow().as_ref().unwrap().Opacity()?, 0.);
             glass.set_background_opacity(1.)?;

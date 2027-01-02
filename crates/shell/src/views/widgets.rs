@@ -27,6 +27,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
+        What::PinWindows(_) | What::Widget(Island::AlwaysOnTop) => (376.0, (PAD * 2.0 + 34.0 + pinnable(st, w, ctx.monitor).len().clamp(1, 7) as f32 * 48.0).min(max)),
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -66,6 +67,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             return;
         }
+        What::PinWindows(_) => Island::AlwaysOnTop,
         What::Widget(i) => *i,
         _ => return,
     };
@@ -127,8 +129,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+                ui.material(b, 3.5, c.track);
+                ui.material(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
             a.cut_top(6.0);
@@ -138,6 +140,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
+        Island::AlwaysOnTop => {
+            title(ui, &mut a, tr("Always on top"), "");
+            a.cut_top(4.0);
+            let count = pinnable(st, w, ui.ctx.monitor).len();
+            if count == 0 {
+                ui.center(tr("No windows to pin"), a, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, count as f32 * 48.0));
+            }
+        }
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
             a.cut_top(4.0);
@@ -224,7 +236,7 @@ fn battery_row(ui: &mut Ui, r: Rect, d: &Device) {
     if let Some(p) = d.percent.filter(|_| d.connected) {
         ui.p.ring(ring.cx(), ring.cy(), 19.0, 3.3, p as f32 / 100.0, col, c.track);
     } else {
-        ui.p.circle(ring.cx(), ring.cy(), 20.0, c.track);
+        ui.knob(ring.cx(), ring.cy(), 20.0, c.track);
     }
     ui.p.icon(d.glyph, ring, 17.0, if d.connected { c.text } else { c.faint });
     a.cut_left(13.0);
@@ -323,7 +335,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
         let k = (hi - lo).max(1.0);
-        ui.p.fill(b, 2.5, c.track);
+        ui.material(b, 2.5, c.track);
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
@@ -429,9 +441,9 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         ui.right(&when, t.cut_right(long), 12.0, 400, c.faint);
         ui.text(&window_name(&w), t, 13.0, 400, c.dim);
         let bar = rect(l.x, l.y + 5.0, l.w, 7.0);
-        ui.p.fill(bar, 3.5, load_track(&c, v));
+        ui.material(bar, 3.5, load_track(&c, v));
         if shown > 0.0 {
-            ui.p.fill(rect(bar.x, bar.y, (bar.w * shown.min(1.0)).max(7.0), 7.0), 3.5, load_color(&c, v));
+            ui.material(rect(bar.x, bar.y, (bar.w * shown.min(1.0)).max(7.0), 7.0), 3.5, load_color(&c, v));
         }
         // Where an even pace would be by now.
         if let Some(g) = w.gone(now) {
@@ -525,10 +537,10 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     for (d, r) in week.into_iter().zip(t.columns(7, 8.0)) {
         let v = st.screen.total(d) as f32 / max;
         let bar = rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 24.0);
-        ui.p.fill(bar, 8.0, c.card);
+        ui.material(bar, 8.0, c.card);
         let q = rect(bar.x, bar.bottom() - (bar.h * v).max(if v > 0.0 { 8.0 } else { 0.0 }), bar.w, (bar.h * v).max(8.0));
         if v > 0.0 {
-            ui.p.fill(q, 8.0, if d == day { c.accent } else { c.accent.alpha(0.38) });
+            ui.material(q, 8.0, if d == day { c.accent } else { c.accent.alpha(0.38) });
         }
         ui.center(
             weekday_short(d.weekday()).trim_end_matches('.'),
@@ -583,7 +595,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
         let on = w.hwnd == st.active;
         if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+            ui.material(r, 15.0, c.accent.alpha(0.18));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
@@ -595,13 +607,18 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
+        if let Some(on) = w.pin {
+            let label = if on { tr("Stop keeping on top") } else { tr("Always on top") };
+            ui.icon_button(h.cut_right(26.0).center(24.0, 24.0), if on { g::UNPIN } else { g::PIN }, &format!("{label} {}", w.title), Act::SetTopmost { hwnd: w.hwnd, pid: w.frame_pid, on: !on })
+                .role = Role::Toggle(on);
+        }
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
     if shot.h <= 0.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, ui.c.card);
+    ui.material(shot, 9.0, ui.c.card);
     if !w.minimized {
         ui.out.thumbs.push((w.hwnd, shot));
     } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
@@ -618,9 +635,33 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
 }
 
+fn pinnable<'a>(st: &'a State, what: &What, monitor: isize) -> Vec<&'a Win> {
+    let mut windows = if let What::PinWindows(id) = what { st.windows_on(id, monitor) } else { st.wins.iter().collect() };
+    windows.retain(|w| w.pin.is_some());
+    windows
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if matches!(w, What::Widget(Island::AlwaysOnTop) | What::PinWindows(_)) {
+        // Changing z-order must not move another switch under the pointer.
+        let mut windows = pinnable(st, w, ui.ctx.monitor);
+        windows.sort_unstable_by_key(|w| (w.pid, w.hwnd));
+        for win in windows {
+            let r = a.cut_top(48.0).inset(0.0, 2.0);
+            ui.material(r, 12.0, ui.c.card);
+            let mut row = r.inset(12.0, 0.0);
+            if let Some(id) = st.owner.get(&win.hwnd) {
+                ui.picture(&IconRef::App(id.clone()), row.cut_left(34.0).center(24.0, 24.0));
+            }
+            row.cut_right(52.0);
+            ui.text(&win.title, row, 13.0, 500, ui.c.text);
+            let on = win.pin == Some(true);
+            ui.toggle(r, 12.0, 12.0, on, &win.title, Act::SetTopmost { hwnd: win.hwnd, pid: win.frame_pid, on: !on });
+        }
+        return;
+    }
     if *w == What::Widget(Island::BatteryHub) {
         for d in &st.battery_hub.devices {
             let r = a.cut_top(battery_row_height(d));
@@ -648,7 +689,7 @@ pub fn body(ui: &mut Ui, w: &What) {
             if ui.p.sees(r) {
                 match st.icon(&format!("wall:{p}")) {
                     Some(b) => ui.p.image(&b, r, 12.0, 1.0),
-                    None => ui.p.fill(r, 12.0, ui.c.card),
+                    None => ui.material(r, 12.0, ui.c.card),
                 }
             }
             let name = smooth_platform::util::file_stem(p);
@@ -665,11 +706,21 @@ mod tests {
         let mut st =
             State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
+        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, frame_pid: 1, pin: Some(false), minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
+    }
+
+    #[test]
+    fn chooser_keeps_individual_windows_but_skips_foreign_pins() {
+        let mut st = example();
+        st.wins.push(Win { hwnd: 2, pin: Some(true), minimized: true, ..st.wins[0].clone() });
+        st.wins.push(Win { hwnd: 3, pin: None, ..st.wins[0].clone() });
+        let handles = |what| pinnable(&st, &what, 1).into_iter().map(|w| w.hwnd).collect::<Vec<_>>();
+        assert_eq!(handles(What::Widget(Island::AlwaysOnTop)), [1, 2]);
+        assert_eq!(handles(What::PinWindows("Player".into())), [1]);
     }
 
     fn headset() -> Device {

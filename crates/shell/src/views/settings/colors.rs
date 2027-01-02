@@ -75,7 +75,7 @@ pub(super) fn editor(l: &mut List) {
     let saved = !look.colors.is_empty();
     if saved {
         let (bg, fg) = if c.dark { (rgb(0x41444e), Color::WHITE) } else { (rgb(0xe1e5eb), rgb(0x20232b)) };
-        ui.p.fill(button, 10.0, bg);
+        ui.material(button, 10.0, bg);
         ui.center(reset, button, 12.0, 600, fg);
     } else {
         ui.center(reset, button, 12.0, 600, c.faint);
@@ -94,7 +94,7 @@ pub(super) fn editor(l: &mut List) {
                 name = label;
             }
             let col = st.pal.get(key).unwrap_or(c.accent);
-            ui.p.fill(r, 10.0, if selected { c.raised } else { c.card });
+            ui.material(r, 10.0, if selected { c.raised } else { c.card });
             if selected {
                 ui.p.stroke(r, 10.0, 1.5, c.accent);
             }
@@ -111,7 +111,7 @@ pub(super) fn editor(l: &mut List) {
     }
 
     let col = st.selected_color();
-    ui.p.fill(card, ROW_RADIUS, c.card);
+    ui.material(card, ROW_RADIUS, c.card);
     let mut body = card.inset(16.0, 9.0);
     let mut header = body.cut_top(42.0);
     swatch(ui, header.cut_left(32.0).center(30.0, 30.0), col);
@@ -141,7 +141,7 @@ pub(super) fn editor(l: &mut List) {
             _ => col.alpha(v),
         };
         let track = line.center(line.w, 10.0);
-        ui.p.fill(track, 5.0, c.track);
+        ui.material(track, 5.0, c.track);
         ui.p.fill_gradient(track, 5.0, &[(0.0, channel(0.0)), (1.0, channel(1.0))], true);
         ui.p.stroke(track, 5.0, 1.0, Color::WHITE.alpha(0.14));
         let x = line.x + line.w * value;

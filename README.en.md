@@ -22,7 +22,7 @@ Opal is a fork of [Smooth](https://github.com/fursonek/smooth). It puts [Battery
 ## Getting started
 
 1. Save `Opal.exe` in a folder you can write to. If Opal or Smooth is already running, right-click the bar and choose **Quit**. Starting another copy with the same profile opens the running copy’s settings.
-2. To try Opal alongside the Windows taskbar, open PowerShell in the folder containing the EXE and run `.\Opal.exe --try`. Windows keeps its usual keyboard shortcuts in this mode.
+2. To try Opal alongside the Windows taskbar, open PowerShell in the folder containing the EXE and run `.\Opal.exe --try`. Windows keeps its usual keyboard shortcuts in this mode. Opal stays inside each monitor’s work area, clear of the Windows taskbar. This also applies when you turn off taskbar replacement in settings.
 3. To replace the taskbar, quit the trial and double-click `Opal.exe`. You can run it as a standard user.
 
 **Interface language.** Right-click the bar and open **Settings → General → Language**. If the interface is in Russian, choose **Настройки → Основные → Язык → English**. Opal supports English, Polish and Russian. **Automatic** follows your Windows preferences. Changes apply immediately, including in BatteryHub.
@@ -152,11 +152,15 @@ The module and learning are off by default. When learning is on, undoing the sam
 
 For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. This switch works independently of the interface palette. Opal uses the project’s local preview, so the tint changes when you switch wallpapers and stays steady during animation. If the preview is unavailable, Opal uses the Windows wallpaper. Windows shortcuts keep their original icons.
 
-**Liquid Glass.** Turn on **Settings → Appearance → Glass → Liquid Glass** for beveled edges and a soft reflection that follows the pointer across the bar and menus. You can keep your light or dark theme, background and custom colours. Turning off Windows animations disables the moving reflection.
+**Quick settings.** Click the pencil at the bottom of the panel or right-click a tile. Use + and × to add or remove buttons, the arrows to reorder them and **Restore defaults** to bring back the original eight. In **Screenshot**, click + on a tool to add it to Quick settings or the check mark to remove it.
+
+**Always on top.** Right-click a running app and choose **Pin above other windows**. If the app has several windows, choose one from the list. You can also use the pin in each window preview. Enable **Settings → Bar → Islands → Always on top** for a dedicated button. Click to pin or unpin the active window, or right-click to choose a window. Opal releases only its own pins on exit.
+
+**Liquid Glass.** Turn on **Settings → Appearance → Glass → Liquid Glass** for beveled edges and reflections on panels, menus, buttons, input fields and switches. App icons refract light at the edges while their centres stay sharp. The reflection follows the pointer across the bar and menus. You can keep your light or dark theme, background and custom colours. Turning off Windows animations disables the moving reflection.
 
 For a lens effect, choose **Wallpaper** as the background and adjust **Refraction**. With **Live** blur on Windows 11, the slider controls **Edge lighting** without distorting windows. Both modes share one setting from 0 to 100%. This effect is unavailable with **Solid** backgrounds or when Windows transparency is off.
 
-**Transparency.** Open **Settings → Bar → Transparency** to find both sliders. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible.
+**Transparency.** Open **Settings → Bar → Transparency** to find both sliders. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible. Above 50% panel transparency, labels and system symbols gradually gain an outline to keep them readable against the wallpaper. Start and open-window indicators remain visible even at 100% icon transparency.
 
 <a name="monitors"></a>
 

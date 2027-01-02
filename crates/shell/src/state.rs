@@ -39,6 +39,8 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    /// Topmost switches for the windows represented by one app button.
+    PinWindows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -50,6 +52,7 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    EditTiles,
     Capture,
     Tray,
     SharedTray,
@@ -217,6 +220,11 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
+    SetTopmost {
+        hwnd: isize,
+        pid: u32,
+        on: bool,
+    },
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -948,7 +956,7 @@ mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.main = 1;
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
-            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
+            st.wins.push(os::wins::Win { hwnd, frame_pid: 1, pin: Some(false), title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
             st.owner.insert(hwnd, id.into());
         }
         let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };

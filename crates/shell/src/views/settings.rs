@@ -200,6 +200,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
+        Island::AlwaysOnTop => tr("Always on top"),
         Island::Wallpaper => tr("Wallpaper"),
     }
 }
@@ -245,7 +246,7 @@ fn display_cards(l: &mut List, selected: Option<isize>) {
             };
             let active = target == selected;
             let c = l.ui.c;
-            l.ui.p.fill(r, ROW_RADIUS, c.card);
+            l.ui.material(r, ROW_RADIUS, c.card);
             let mut q = r.inset(14., 0.);
             let mut top = q.cut_top(30.);
             top.y += 4.;
@@ -281,7 +282,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Look => {
             l.section(tr("Glass"));
-            l.toggle("Liquid Glass", tr("Layered glass with soft reflections and luminous edges"), cfg.look.liquid_glass, |c| c.look.liquid_glass ^= true);
+            l.toggle("Liquid Glass", tr("Glass edges and reflections on panels, icons and controls"), cfg.look.liquid_glass, |c| c.look.liquid_glass ^= true);
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
             l.pick(
                 tr("Background"),
@@ -372,7 +373,11 @@ fn rows(l: &mut List, p: Page) {
             }
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = bar.order.contains(&i);
-                let sub = if i == Island::BatteryHub { tr("Battery levels of wireless devices") } else { "" };
+                let sub = match i {
+                    Island::BatteryHub => tr("Battery levels of wireless devices"),
+                    Island::AlwaysOnTop => tr("Click to pin the active window. Right-click to choose."),
+                    _ => "",
+                };
                 l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             if bar.order.contains(&Island::Disk) {
@@ -512,7 +517,7 @@ fn rows(l: &mut List, p: Page) {
                 if let Some(q) = l.row(t, "", 190.0) {
                     let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
                     let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
-                    l.ui.p.fill(r, 8.0, l.ui.c.track);
+                    l.ui.material(r, 8.0, l.ui.c.track);
                     l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
                 }
             }
@@ -753,10 +758,35 @@ fn liquid_glass_switch_round_trips_the_profile_and_rendered_controls() -> window
         Ok((pixels, action.unwrap()))
     };
     st.pal = st.cfg.look.palette(true, st.accent, None, None);
+    // A cached logo must survive a round trip without reloading its source.
+    let icon = smooth_compose::Bitmap::new(32, 32, [30, 65, 160, 255].repeat(32 * 32));
+    let sprite = |st: &State, opacity| gfx.offscreen(48, 48, 1., |p| draw_sprite(p, &st.pal, &Drawn::Icon(icon.clone(), opacity), rect(8., 8., 32., 32.)));
+    let check_opacity = |st: &State| -> windows::core::Result<()> {
+        let letter = |opacity| {
+            gfx.offscreen(48, 48, 1., |p| {
+                p.bar_contrast(0.);
+                draw_sprite(p, &st.pal, &Drawn::Letter("Opal".into(), None, opacity), rect(8., 8., 32., 32.));
+            })
+        };
+        let full = [sprite(st, 1.)?, letter(1.)?];
+        for opacity in [0., 0.25, 0.5, 0.75] {
+            let frames = [sprite(st, opacity)?, letter(opacity)?];
+            for (&actual, &original) in frames.iter().flatten().zip(full.iter().flatten()) {
+                let expected = (f32::from(original) * opacity).round() as u8;
+                assert!(actual.abs_diff(expected) <= 1, "opacity {opacity}: {actual} instead of {expected}");
+            }
+        }
+        Ok(())
+    };
+    let plain = sprite(&st, 1.)?;
+    check_opacity(&st)?;
     let (before, enable) = draw(&st)?;
     enable(&mut st.cfg);
     st.pal = st.cfg.look.palette(true, st.accent, None, None);
     assert!(st.pal.liquid);
+    let glass = sprite(&st, 1.)?;
+    assert!(glass != plain && sprite(&st, 1.)? == glass);
+    check_opacity(&st)?;
     let (after, disable) = draw(&st)?;
     assert!(before != after);
     st.cfg.look.glass = Glass::Solid;
@@ -769,5 +799,6 @@ fn liquid_glass_switch_round_trips_the_profile_and_rendered_controls() -> window
     st.pal = st.cfg.look.palette(true, st.accent, None, None);
     assert_eq!(st.cfg, original);
     assert!(draw(&st)?.0 == before);
+    assert!(sprite(&st, 1.)? == plain);
     Ok(())
 }

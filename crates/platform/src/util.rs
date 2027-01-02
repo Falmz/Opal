@@ -199,6 +199,32 @@ pub struct Monitor {
     pub scale: f32,
     pub primary: bool,
 }
+impl Monitor {
+    /// Physical work area in desktop coordinates. Read it only while Explorer
+    /// keeps its taskbar, so our own reserved strip can never feed back here.
+    pub fn work_area(&self) -> Self {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(HMONITOR(self.id as _), &mut info) }.as_bool() {
+            self.intersect_work(info.rcWork)
+        } else {
+            self.clone()
+        }
+    }
+
+    fn intersect_work(&self, area: RECT) -> Self {
+        let (x, y) = (self.x.max(area.left), self.y.max(area.top));
+        let (right, bottom) = ((self.x + self.w).min(area.right), (self.y + self.h).min(area.bottom));
+        if x >= right || y >= bottom {
+            return self.clone();
+        }
+        Self { x, y, w: right - x, h: bottom - y, ..self.clone() }
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         unsafe {
@@ -493,6 +519,19 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn work_area_excludes_the_native_bar_without_changing_monitor_identity() {
+        use super::{Monitor, RECT};
+        let m = Monitor { id: 7, name: "test".into(), x: -1920, y: -120, w: 1920, h: 1080, primary: false, scale: 1.5 };
+        let bottom = m.intersect_work(RECT { left: -1920, top: -120, right: 0, bottom: 888 });
+        assert_eq!(bottom, Monitor { h: 1008, ..m.clone() });
+        assert!(bottom.contains(-1920, -120) && bottom.contains(-1, 887));
+        assert!(!bottom.contains(-500, 888) && !bottom.contains(0, 0));
+        let top_left = m.intersect_work(RECT { left: -1850, top: -80, right: 22, bottom: 1200 });
+        assert_eq!((top_left.x, top_left.y, top_left.w, top_left.h), (-1850, -80, 1850, 1040));
+        assert_eq!(m.intersect_work(RECT::default()), m);
     }
 
     #[test]

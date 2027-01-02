@@ -35,7 +35,9 @@ pub fn watch(pid: u32) {
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         let started = util::now();
-        WaitForSingleObject(p, INFINITE);
+        if WaitForSingleObject(p, INFINITE) == WAIT_OBJECT_0 {
+            smooth_platform::wins::release_pins(pid);
+        }
         let mut code = 0;
         let _ = GetExitCodeProcess(p, &mut code);
         let _ = CloseHandle(p);

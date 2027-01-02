@@ -198,6 +198,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
+        p.liquid_icons(st.pal.liquid);
         Ui { p, st, c: st.pal, out: Out::default(), ctx }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
@@ -223,15 +224,14 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Keep the clear edge on the inside so adjacent controls never overlap.
     pub fn material(&self, r: Rect, radius: f32, color: Color) {
-        if !self.c.liquid || color.a <= 0.0 || !self.p.sees(r) || r.w.min(r.h) <= 1.0 {
-            return self.p.fill(r, radius, color);
+        self.p.material(r, radius, color, &self.c);
+    }
+    pub(crate) fn knob(&self, x: f32, y: f32, radius: f32, color: Color) {
+        if self.c.liquid {
+            self.material(rect(x - radius, y - radius, 2. * radius, 2. * radius), radius, color);
+        } else {
+            self.p.circle(x, y, radius, color);
         }
-        let rim = self.c.rim;
-        let glint = |a| rim.alpha(rim.a * a * (color.a / 0.1).min(1.0));
-        let shine = |amount: f32| color.mix(rim, amount).alpha(color.a + (1.0 - color.a) * glint(amount).a);
-        let top = if color.a < 0.5 { 0.105 } else { 0.16 };
-        self.p.fill_gradient(r, radius, &[(0., shine(top)), (0.46, color), (0.85, color), (1., shine(0.045))], false);
-        self.p.stroke_gradient(r, radius, 1.0, &[(0., glint(0.60)), (0.32, glint(0.11)), (0.72, glint(0.04)), (1., glint(0.37))], true);
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
@@ -252,6 +252,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.out.spots.last_mut().unwrap()
     }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
+        if self.c.liquid && r.w.min(r.h) >= 24. {
+            let side = r.w.min(r.h) - 2.;
+            self.material(r.center(side, side), side * 0.5, self.c.card);
+        }
         self.p.icon(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
     }
@@ -285,7 +289,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
         self.material(t, 12.0, if on { self.c.accent } else { self.c.track });
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+        self.knob(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
@@ -303,7 +307,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.value = v;
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
-        self.p.fill(r, 12.0, self.c.well);
+        self.material(r, 12.0, self.c.well);
         let mut inner = r.inset(3.0, 3.0);
         let mut cells = inner.columns(items.len(), 3.0);
         // A longer translation (e.g. Polish "Automatycznie") can borrow space from shorter options.
@@ -328,7 +332,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
+        self.material(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
             self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
@@ -381,7 +385,8 @@ impl<'a, 'p> Ui<'a, 'p> {
         match i {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text.alpha(self.c.text.a * opacity)),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
-                Some(b) => self.p.image_fit(&b, r, opacity),
+                Some(b) if k.starts_with(crate::icons::PREVIEW) => self.p.image_fit(&b, r, opacity),
+                Some(b) => self.p.app_icon(&b, r, opacity, &self.c),
                 None => draw_letter(self.p, &self.c, &self.st.app_name(k), r, None, opacity),
             },
         }
@@ -426,23 +431,26 @@ fn draw_letter(p: &Painter, c: &Palette, name: &str, r: Rect, ink: Option<Color>
         Some(ink) => (ink.alpha(0.16), ink, 0.55),
         None => (c.track, c.dim, 0.5),
     };
-    p.fill(r, r.h * 0.26, base.alpha(base.a * opacity));
-    let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
-    p.text(&l, r, Ui::style(r.h * size, 600, text.alpha(text.a * opacity), Align::Center));
+    p.icon_layer(r, opacity, || {
+        p.material(r, r.h * 0.26, base, c);
+        let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
+        p.text(&l, r, Ui::style(r.h * size, 600, text, Align::Center));
+    });
 }
 
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(_, o) | Drawn::Letter(_, _, o) if *o <= 0.0 => {}
-        Drawn::Icon(b, o) => p.image_fit(b, r, *o),
+        Drawn::Icon(b, o) => p.app_icon(b, r, *o, c),
         Drawn::Letter(n, ink, o) => draw_letter(p, c, n, r, *ink, *o),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         // Four drops around a point.
         Drawn::Mark => {
+            p.icon_plate(r, c, 1.0);
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 let s = r.h * 0.285;
                 let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
+                p.material(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) }, c);
             }
         }
     }

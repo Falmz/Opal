@@ -787,7 +787,7 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
-            VK_ESCAPE | VK_BACK if !menu && self.panel() == Some(&What::Quick(Quick::Capture)) => {
+            VK_ESCAPE | VK_BACK if !menu && matches!(self.panel(), Some(What::Quick(Quick::Capture | Quick::EditTiles))) => {
                 let monitor = self.shown.panel.as_ref().map(|p| p.monitor);
                 self.open(What::Quick(Quick::Main), monitor, None);
                 return;

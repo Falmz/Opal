@@ -293,11 +293,15 @@ pub enum Preview<'a> {
 }
 
 /// Render the actual editor to a PNG for release documentation.
-pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32, mode: Preview<'_>) -> Result<()> {
+pub fn preview(gfx: &Gfx, out: &str, path: Option<&str>, dark: bool, scale: f32, liquid: bool, mode: Preview<'_>) -> Result<()> {
     if !(0.5..=3.).contains(&scale) {
         return Err(E_INVALIDARG.into());
     }
-    let mut e = Editor::from_source(Source::File(path.ok_or(E_INVALIDARG)?.into()), default_palette(dark))?;
+    let mut palette = default_palette(dark);
+    if liquid {
+        palette.liquid_glass();
+    }
+    let mut e = Editor::from_source(Source::File(path.ok_or(E_INVALIDARG)?.into()), palette)?;
     let (w, h) = ((1080. * scale) as u32, (720. * scale) as u32);
     let p = e.doc.pixels();
     let (x, y) = (p.w as i32, p.h as i32);

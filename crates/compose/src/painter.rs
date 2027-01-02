@@ -13,6 +13,8 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows_numerics::{Matrix3x2, Vector2};
 
+mod liquid;
+
 const ICONS: &str = "Segoe Fluent Icons";
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
@@ -163,7 +165,7 @@ pub struct Bitmap {
     pub h: u32,
     /// Premultiplied BGRA.
     pub bgra: Vec<u8>,
-    gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
+    gpu: RefCell<Option<(u64, bool, ID2D1Bitmap1)>>,
 }
 
 impl Bitmap {
@@ -182,6 +184,8 @@ pub struct Painter<'a> {
     /// What can be seen of the area; anything outside is not worth drawing.
     seen: Rect,
     clips: Vec<Rect>,
+    liquid_icons: bool,
+    outline: f32,
 }
 
 fn c(v: Color) -> D2D1_COLOR_F {
@@ -200,7 +204,7 @@ impl<'a> Painter<'a> {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
-        Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
+        Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![], liquid_icons: false, outline: 0. }
     }
     pub fn shared(&self) -> &'a Shared {
         &self.gfx.shared
@@ -383,6 +387,24 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
     }
+    /// Only resting islands need contrast against arbitrary desktop pixels.
+    /// Keep a transparent background transparent, even under thin glyphs.
+    pub fn bar_contrast(&mut self, opacity: f32) {
+        self.outline = (1. - 2. * opacity).clamp(0., 1.);
+    }
+
+    fn contrast_edge(&self, ink: Color, draw: impl Fn(f32, f32, &ID2D1SolidColorBrush)) {
+        if self.outline == 0. || ink.a == 0. {
+            return;
+        }
+        let edge = if ink.luminance() > 0.18 { Color::BLACK } else { Color::WHITE };
+        let Some(brush) = self.brush(edge.alpha(self.outline * ink.a * 0.65)) else { return };
+        let d = self.scale.recip();
+        for (x, y) in [(-d, 0.), (d, 0.), (0., -d), (0., d)] {
+            draw(x, y, &brush);
+        }
+    }
+
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
         if s.is_empty() || a.w <= 0.0 || !self.sees(a) {
@@ -395,6 +417,7 @@ impl<'a> Painter<'a> {
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            self.contrast_edge(t.color, |x, y, edge| self.dc.DrawTextLayout(v2(a.x + x, a.y + y), &l, edge, D2D1_DRAW_TEXT_OPTIONS_CLIP));
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
@@ -405,30 +428,43 @@ impl<'a> Painter<'a> {
     pub fn height(&self, s: &str, size: f32, weight: u16, w: f32) -> f32 {
         self.gfx.shared.measure(s, size, weight, Some(w)).1
     }
+    /// Enable highlights on Fluent glyphs for this paint pass only.
+    pub fn liquid_icons(&mut self, enabled: bool) {
+        self.liquid_icons = enabled;
+    }
     /// A glyph from the system icon font, centred in `a`.
     pub fn icon(&self, glyph: char, a: Rect, size: f32, col: Color) {
         if !self.sees(a) {
             return;
         }
-        let Some(b) = self.brush(col) else { return };
+        let brush = if self.liquid_icons && size >= 12.0 { self.glyph_light(a, size, col) } else { None };
         unsafe {
             let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
             let mut buf = [0u16; 2];
             let grow = a.inset(-size, -size);
-            self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let chars = glyph.encode_utf16(&mut buf);
+            self.contrast_edge(col, |x, y, edge| self.dc.DrawText(chars, &f, &r(grow.offset(x, y)), edge, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL));
+            if let Some(b) = brush {
+                self.dc.DrawText(chars, &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            } else if let Some(b) = self.brush(col) {
+                self.dc.DrawText(chars, &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            }
         }
     }
-    fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
+    fn upload(&self, b: &Bitmap, refract: bool) -> Option<ID2D1Bitmap1> {
         let gen = self.gfx.generation();
-        if let Some((g, x)) = b.gpu.borrow().as_ref() {
-            if *g == gen {
+        if let Some((g, glass, x)) = b.gpu.borrow().as_ref() {
+            if *g == gen && *glass == refract {
                 return Some(x.clone());
             }
         }
+        // A single GPU slot per source, also when the theme changes.
+        let lens = refract.then(|| liquid::refract(b));
+        let pixels = lens.as_deref().unwrap_or(&b.bgra);
         let made = unsafe {
             self.dc.CreateBitmap(
                 D2D_SIZE_U { width: b.w, height: b.h },
-                Some(b.bgra.as_ptr() as _),
+                Some(pixels.as_ptr() as _),
                 b.w * 4,
                 &D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -439,7 +475,7 @@ impl<'a> Painter<'a> {
             )
         }
         .ok()?;
-        *b.gpu.borrow_mut() = Some((gen, made.clone()));
+        *b.gpu.borrow_mut() = Some((gen, refract, made.clone()));
         Some(made)
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
@@ -447,7 +483,7 @@ impl<'a> Painter<'a> {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
+        let Some(img) = self.upload(b, false) else { return };
         let k = (a.w / b.w as f32).max(a.h / b.h as f32);
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
         let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
@@ -461,10 +497,13 @@ impl<'a> Painter<'a> {
     }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
+        self.fit(b, a, opacity, false);
+    }
+    fn fit(&self, b: &Bitmap, a: Rect, opacity: f32, refract: bool) {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
+        let Some(img) = self.upload(b, refract) else { return };
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
         let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
         unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
@@ -474,6 +513,8 @@ impl<'a> Painter<'a> {
         let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };
         let mut p = Painter::new(self.dc, self.gfx, base, self.scale, (r.w, r.h));
         // Things may stick out of `r`, so only the outer limits count.
+        p.liquid_icons = self.liquid_icons;
+        p.outline = self.outline;
         p.seen = self.seen.offset(-r.x, -r.y);
         draw(&mut p);
         drop(p);
@@ -495,7 +536,7 @@ impl<'a> Painter<'a> {
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
         let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
-        if let Some(img) = self.upload(&b) {
+        if let Some(img) = self.upload(&b, false) {
             unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }
     }

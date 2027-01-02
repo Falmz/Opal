@@ -115,7 +115,7 @@ fn preview(l: &mut List) {
             .map(|&(ch, _)| ch)
             .or_else(|| text.chars().rev().find(|c| c.is_alphabetic()))
             .map_or_else(smooth_core::i18n::russian, |ch| matches!(ch, 'А'..='я' | 'ё' | 'Ё'));
-        ui.p.fill(r, ROW_RADIUS, c.card);
+        ui.material(r, ROW_RADIUS, c.card);
         let mut a = r.inset(ROW_PAD, 12.0);
         let mut top = a.cut_top(24.0);
         ui.right(if ru { "RU" } else { "EN" }, top.cut_right(40.0), 12.0, 600, c.accent);
@@ -145,7 +145,7 @@ fn preview(l: &mut List) {
             let spot = ui.button(button, None, label, Kind::Primary, Act::Submit(Field::TypingDemo));
             spot.detail = result.clone();
         } else {
-            ui.p.fill(button, 14.0, c.track);
+            ui.material(button, 14.0, c.track);
             ui.center(label, button, 13.0, 600, c.faint);
         }
         a.cut_top(18.0);
@@ -168,7 +168,7 @@ fn preview(l: &mut List) {
                 let key = key.inset(2.5, 2.5);
                 let prob = keys.iter().find(|(k, _)| *k == ch).map_or(0.0, |(_, p)| p.clamp(0.0, 1.0));
                 let strength = if prob > 0.0 { 0.24 + 0.76 * prob.sqrt() } else { 0.0 };
-                ui.p.fill(key, 9.0, c.track.mix(c.accent, strength));
+                ui.material(key, 9.0, c.track.mix(c.accent, strength));
                 ui.center(
                     &if ch == ' ' { tr("Space").into() } else { ch.to_uppercase().to_string() },
                     key,
@@ -247,7 +247,7 @@ fn entries(l: &mut List, f: Field, items: &[String]) {
             continue;
         }
         let ui = &mut l.ui;
-        ui.p.fill(r, 11.0, ui.c.card);
+        ui.material(r, 11.0, ui.c.card);
         r = r.inset(12.0, 0.0);
         let remove = r.cut_right(28.0);
         ui.text(name, r, 13.0, 400, ui.c.text);

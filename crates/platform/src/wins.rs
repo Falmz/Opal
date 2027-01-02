@@ -1,4 +1,7 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
+mod topmost;
+pub use topmost::{can_pin, pinned, release_pins, set_pinned};
+
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
 use smooth_core::layout::land;
@@ -29,6 +32,10 @@ pub struct Win {
     pub aumid: String,
     pub exe: String,
     pub pid: u32,
+    /// The frame can belong to a different process than the app inside it.
+    pub frame_pid: u32,
+    /// None for windows whose topmost state is managed elsewhere.
+    pub pin: Option<bool>,
     pub minimized: bool,
     pub monitor: isize,
 }
@@ -74,12 +81,11 @@ fn overlay_style(ex: WINDOW_EX_STYLE) -> bool {
 }
 
 /// Would the taskbar show it?
-fn on_taskbar(h: HWND) -> bool {
+fn on_taskbar(h: HWND, ex: WINDOW_EX_STYLE) -> bool {
     unsafe {
         if !IsWindowVisible(h).as_bool() {
             return false;
         }
-        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         if click_through(ex) {
             return false;
         }
@@ -140,15 +146,26 @@ impl Lister {
         let mut owners = self.owners.borrow_mut();
         let out: Vec<Win> = all
             .into_iter()
-            .filter(|h| on_taskbar(*h))
             .filter_map(|h| {
+                let ex = WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32);
+                if !on_taskbar(h, ex) {
+                    return None;
+                }
                 let t = title(id(h));
                 if t.is_empty() {
                     return None;
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                let frame_pid = pid(h);
+                let pin = if frame_pid == std::process::id() || ex.contains(WS_EX_NOACTIVATE) || ex.contains(WS_EX_TOOLWINDOW) || root_owner(id(h)) != id(h) {
+                    None
+                } else if pinned(id(h)) {
+                    Some(true)
+                } else {
+                    (!ex.contains(WS_EX_TOPMOST)).then_some(false)
+                };
+                Some(Win { frame_pid, pin, hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();

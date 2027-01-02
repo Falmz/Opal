@@ -21,6 +21,11 @@ try {
     $payload = (New-Item -ItemType Directory -Path "$root\payload").FullName
     $out = (New-Item -ItemType Directory -Path "$root\out").FullName
     Copy-Item -LiteralPath $TestBinary -Destination "$payload\test.exe"
+    # A clean Sandbox may lack the Visual C++ runtime required by the MSVC test binary.
+    $runtime = Join-Path $env:windir 'System32\VCRUNTIME140.dll'
+    if ((Test-Path -LiteralPath $runtime) -and (Get-AuthenticodeSignature -FilePath $runtime).Status -eq 'Valid') {
+        Copy-Item -LiteralPath $runtime -Destination "$payload\VCRUNTIME140.dll"
+    }
     # Windows PowerShell needs a BOM for the Cyrillic fixture.
     $script = [IO.File]::ReadAllText("$PSScriptRoot\typing-browser.ps1")
     [IO.File]::WriteAllText("$payload\test.ps1", $script, [Text.UTF8Encoding]::new($true))

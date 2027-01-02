@@ -69,6 +69,7 @@ pub fn pill_height(st: &State) -> f32 {
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    ui.p.bar_contrast(st.bar_for(ctx.monitor).panel_opacity);
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
@@ -150,7 +151,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps | Island::Tray => None,
+        Island::Status | Island::Apps | Island::Tray | Island::AlwaysOnTop => None,
     }
 }
 
@@ -394,6 +395,29 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::AlwaysOnTop => {
+            return f.add(SLOT, |ui, r| {
+                let choose = Act::Toggle(What::Widget(i));
+                let active = st.wins.iter().find(|w| w.hwnd == st.active && !w.minimized && w.pin.is_some());
+                let on = active.is_some_and(|w| w.pin == Some(true));
+                if on {
+                    ui.material(r.center(32.0, 32.0), 16.0, c.accent);
+                }
+                ui.p.icon(if on { g::UNPIN } else { g::PIN }, r, 17.0, if on { c.on_accent } else { c.text });
+                if let Some(w) = active {
+                    let label = if on { tr("Stop keeping on top") } else { tr("Always on top") };
+                    let s = ui.spot(r, label, r.h / 2.0, Act::SetTopmost { hwnd: w.hwnd, pid: w.frame_pid, on: !on });
+                    s.alt = choose;
+                    s.role = Role::Toggle(on);
+                    s.detail = w.title.clone();
+                    s.tip = Some(format!("{label} · {}", w.title));
+                } else {
+                    let s = ui.spot(r, tr("Choose a window"), r.h / 2.0, choose.clone());
+                    s.alt = choose;
+                    s.tip = Some(tr("Choose a window").into());
+                }
+            })
+        }
         Island::Tray => return tray(f, st, ctx),
         Island::Status => {
             f.gap(6.0);
@@ -562,7 +586,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let r = r.inset(0.0, 5.0);
                 match &st.wallpaper {
                     Some(b) => ui.p.image(b, r, r.h / 2.0, 1.0),
-                    None => ui.p.fill(r, r.h / 2.0, c.track),
+                    None => ui.material(r, r.h / 2.0, c.track),
                 }
             });
             f.gap(5.0);
@@ -816,7 +840,7 @@ fn pill(f: &mut Flow, st: &State) {
                         ui.p.stroke(r, SHOT_ROUND, 1.0, c.line);
                     }
                     // Its place, until it is there.
-                    _ => ui.p.fill(r, SHOT_ROUND, c.track),
+                    _ => ui.material(r, SHOT_ROUND, c.track),
                 }
             });
             f.gap(11.0);
@@ -845,8 +869,8 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(12.0);
             f.add(130.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
-                ui.p.fill(b, 3.0, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+                ui.material(b, 3.0, c.track);
+                ui.material(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
             });
             f.gap(12.0);
             f.sized(&percent(v), "100%", 13.0, 600, c.text);
@@ -895,7 +919,7 @@ pub fn code(ui: &mut Ui) {
     let mut x = row.cx() - total / 2.0;
     for (i, ch) in k.digits.chars().enumerate() {
         let r = rect(x, row.y, w, row.h);
-        ui.p.fill(r, 13.0, if k.copied { c.good.alpha(0.22) } else { c.card });
+        ui.material(r, 13.0, if k.copied { c.good.alpha(0.22) } else { c.card });
         ui.center(&ch.to_string(), r, 28.0, 600, if k.copied { c.good } else { c.text });
         x += w + if i + 1 == half { mid } else { gap };
     }

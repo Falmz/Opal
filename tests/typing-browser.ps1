@@ -53,7 +53,8 @@ const nodes=[...document.querySelectorAll('input,textarea,div[contenteditable]')
 function step(i){
 let el=nodes[i]; if(!el)return; el.focus();if(el.setSelectionRange)el.setSelectionRange(i==7?0:el.value.length,el.value.length);else{let r=document.createRange();r.selectNodeContents(el);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)}document.title="Opal Typing QA "+i;
 }
-let i=0; const times=[1550,1550,2600,1800,1450,520,520,520]
+// Allow the hint test to accept, read back and undo before focus moves on.
+let i=0; const times=[1550,1550,2600,1800,2650,520,520,520]
 function advance(){step(i);if(i<times.length)setTimeout(advance,times[i++])}
 function startWhenFocused(){
  if(document.hidden || !document.hasFocus()){setTimeout(startWhenFocused,80);return}

@@ -27,6 +27,7 @@ fn rounded(r: Rect, k: f32) -> D2D1_ROUNDED_RECT {
 pub(super) struct Canvas {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
+    sheen: Option<ID2D1LinearGradientBrush>,
     title: IDWriteTextFormat,
     label: IDWriteTextFormat,
     detail: IDWriteTextFormat,
@@ -35,6 +36,10 @@ pub(super) struct Canvas {
 }
 impl Canvas {
     pub(super) fn new(h: HWND) -> Result<Self> {
+        let look = smooth_core::config::Config::for_shell(&smooth_platform::util::data_dir()).look;
+        Self::themed(h, look.liquid_glass)
+    }
+    pub(super) fn themed(h: HWND, liquid: bool) -> Result<Self> {
         unsafe {
             let f: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -50,8 +55,12 @@ impl Canvas {
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &write.CreateEllipsisTrimmingSign(&f)?)?;
                 Ok(f)
             };
+            let sheen = if liquid { Self::reflection(&target).ok() } else { None };
+            #[cfg(test)]
+            assert_eq!(sheen.is_some(), liquid);
             Ok(Self {
                 brush: target.CreateSolidColorBrush(&color(TEXT), None)?,
+                sheen,
                 target,
                 title: format(19., DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 label: format(13.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
@@ -81,10 +90,28 @@ impl Canvas {
             self.target.EndDraw(None, None)
         }
     }
+    // Recording uses a software HWND target, including while the GPU is busy.
+    // Allocate one brush per window and only move its endpoints when drawing.
+    fn reflection(target: &ID2D1HwndRenderTarget) -> Result<ID2D1LinearGradientBrush> {
+        let stops = [(0., 0.72), (0.32, 0.11), (0.65, 0.), (1., 0.42)].map(|(position, a)| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { a, ..color(0xffffff) } });
+        unsafe {
+            let ramp = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(), None, &ramp)
+        }
+    }
     fn fill(&self, r: Rect, k: f32, c: u32) {
         unsafe {
             self.brush.SetColor(&color(c));
             self.target.FillRoundedRectangle(&rounded(r, k), &self.brush);
+            if let Some(brush) = self.sheen.as_ref().filter(|_| k >= 3. && r.w.min(r.h) >= 8.) {
+                use windows_numerics::Vector2;
+                brush.SetStartPoint(Vector2 { X: r.cx(), Y: r.y });
+                brush.SetEndPoint(Vector2 { X: r.cx(), Y: r.bottom() });
+                brush.SetOpacity(0.23);
+                self.target.FillRoundedRectangle(&rounded(r, k), brush);
+                brush.SetOpacity(0.72);
+                self.target.DrawRoundedRectangle(&rounded(r.inset(0.5, 0.5), k - 0.5), brush, 1., None);
+            }
         }
     }
     fn text(&self, txt: &str, r: Rect, style: &IDWriteTextFormat, c: u32) {

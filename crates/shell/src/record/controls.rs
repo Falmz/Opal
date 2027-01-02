@@ -550,6 +550,10 @@ mod tests {
             let mut window = Window::new(page, Options { quality: 3, ..Options::default() }, false)?;
             let h = window.handle.0;
             assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+            for liquid in [false, true] {
+                window.canvas = Canvas::themed(h, liquid)?;
+                window.canvas.paint(h, &window.panel)?;
+            }
             // Holding Esc across the transition from Live to Saved must
             // not also dismiss the file actions.
             unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(1 << 30))? };

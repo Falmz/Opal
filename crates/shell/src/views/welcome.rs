@@ -14,7 +14,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
     let mut foot = a.cut_bottom(40.0);
     for i in 0..3u8 {
         let on = i == step;
-        ui.p.fill(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
+        ui.material(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
     }
     let next = foot.cut_right(140.0);
     match step {
@@ -93,6 +93,6 @@ pub fn mark(ui: &Ui, r: Rect) {
 pub(crate) fn brand(p: &smooth_compose::Painter, c: smooth_core::color::Palette, r: Rect) {
     let (s, gap) = (r.w * 0.46, r.w * 0.08);
     for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
+        p.material(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col, &c);
     }
 }

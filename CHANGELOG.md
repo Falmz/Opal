@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.24
+
+### Русский
+
+**Закрепляйте окна поверх остальных и выбирайте, какие кнопки видеть в быстрых настройках.**
+
+- Щёлкните правой кнопкой по значку открытой программы и выберите «Закрепить поверх окон». Если окон несколько, выберите нужное в списке. Повторный клик снимает закрепление.
+- В разделе «Настройки → Панель → Виджеты» появилась кнопка «Поверх окон». Левый клик закрепляет активное окно, правый открывает список окон. При выходе Opal снимает только свои закрепления.
+- Нажмите на карандаш в быстрых настройках, чтобы добавить, убрать или переставить кнопки. В меню «Снимок» нажмите «+», чтобы вынести на панель захват области или всего экрана, распознавание текста, QR-код, пипетку или запись экрана.
+- Эффект Liquid Glass теперь виден на значках и элементах управления. Исправили сглаживание краёв полупрозрачных значков при масштабировании.
+- Когда обе панели задач включены, Opal учитывает рабочую область монитора и оставляет место для панели Windows.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.24/Opal.exe).
+
+### English
+
+**Keep windows on top and choose which buttons appear in Quick settings.**
+
+- Right-click an open app and choose “Pin above other windows”. If the app has several windows, select one from the list. Click again to unpin it.
+- Enable “Always on top” in Settings → Bar → Islands. Click the pin to toggle the active window or right-click to choose a window. Opal releases only its own pins on exit.
+- Click the pencil in Quick settings to add, remove or reorder buttons. Use + in Screenshot to add region capture, full-screen capture, text recognition, QR scanning, the colour picker or screen recording directly to the panel.
+- Liquid Glass now extends to icons and controls. Fixed edge smoothing for translucent icons at fractional display scales.
+- When both taskbars are enabled, Opal uses each monitor’s work area to leave room for the Windows taskbar.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.24/Opal.exe).
+
 ## 0.7.23
 
 ### Русский

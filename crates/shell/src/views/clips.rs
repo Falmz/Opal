@@ -45,7 +45,7 @@ pub fn draw(ui: &mut Ui) {
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
     for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
         let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
-        ui.p.fill(k, 6.0, c.track);
+        ui.material(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
         let w = ui.p.measure(what, 11.5, 400) + 18.0;
@@ -156,7 +156,7 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     tile(ui, i, a, 11.0);
     if i.pinned {
         let b = rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0);
-        ui.p.fill(b, 10.0, c.accent);
+        ui.material(b, 10.0, c.accent);
         ui.p.icon(g::PIN, b, 10.0, c.on_accent);
     }
     let when = ago(st, i.at);
@@ -230,7 +230,7 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
         }
         StashKind::Image(_) => g::PICTURE,
     };
-    ui.p.fill(r, radius, c.track);
+    ui.material(r, radius, c.track);
     ui.p.icon(sign, r, (r.h * 0.4).min(22.0), c.dim);
 }
 
@@ -356,7 +356,7 @@ pub fn shot(ui: &mut Ui) {
     let mut a = ui.p.area().inset(SHOT_PAD, SHOT_PAD);
     let mut foot = a.cut_bottom(SHOT_FOOT);
     a.cut_bottom(8.0);
-    ui.p.fill(a, 18.0, c.well);
+    ui.material(a, 18.0, c.well);
     if let Some(b) = clip_key(i, BIG).and_then(|k| st.icon(&k)) {
         let (w, h) = (b.w as f32, b.h as f32);
         let k = (a.w / w).min(a.h / h).min(2.0);

@@ -3,6 +3,7 @@ use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::color::{rgb, Color};
+use smooth_core::config::{Island, QuickTile};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
@@ -54,13 +55,26 @@ fn brightness_never_controls_a_different_screen() {
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+fn tile_height(st: &State) -> f32 {
+    st.cfg.quick_tiles.len().div_ceil(4).max(1) as f32 * 74.0 + 4.0
+}
+
+fn tray_height(st: &State) -> f32 {
+    let n = tray(st).len().div_ceil(TRAY_COLS);
+    if n == 0 {
+        0.0
+    } else {
+        36.0 + n as f32 * 42.0
+    }
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 144.0 + sliders * 48.0 + tile_height(st) + tray_height(st) + 36.0
         }
+        Quick::EditTiles => 600.0,
         Quick::Capture => PAD * 2.0 + 48.0 + (TOOL_ROW + TOOL_GAP) * 3.0 + SHOT_TEXT_ROW,
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray | Quick::SharedTray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -74,6 +88,17 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
+        Quick::EditTiles => {
+            let mut a = a;
+            head(ui, &mut a, tr("Edit buttons"), None);
+            let mut foot = a.cut_bottom(36.0);
+            a.cut_bottom(10.0);
+            ui.button(foot.cut_right(110.0), Some(g::CHECK), tr("Done"), Kind::Primary, Act::Open(What::Quick(Quick::Main)));
+            foot.cut_right(8.0);
+            ui.button(foot, Some(g::RESTART), tr("Restore defaults"), Kind::Normal, Act::Set(Rc::new(|cfg| cfg.quick_tiles = QuickTile::DEFAULT.to_vec())));
+            let headers = if ui.st.cfg.quick_tiles.is_empty() || ui.st.cfg.quick_tiles.len() == QuickTile::ALL.len() { 1.0 } else { 2.0 };
+            ui.out.body = Some((a, QuickTile::ALL.len() as f32 * 46.0 + headers * 28.0));
+        }
         Quick::Capture => capture(ui, a),
         Quick::Tray | Quick::SharedTray => {
             let mut a = a;
@@ -117,7 +142,8 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     s.role = Role::Toggle(on);
     let mut a = r.inset(11.0, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
-    ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
+    let base = if on { c.accent } else { c.track };
+    ui.knob(i.cx(), i.cy(), 18., base);
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
@@ -127,18 +153,6 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
-}
-
-fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
-    let c = ui.c;
-    let lit = on == Some(true);
-    ui.material(r, 15.0, if lit { c.accent } else { c.card });
-    ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
-    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
-    let s = ui.spot(r, label, 15.0, act);
-    if let Some(v) = on {
-        s.role = Role::Toggle(v);
-    }
 }
 
 pub fn mode_name(m: Mode) -> &'static str {
@@ -209,15 +223,43 @@ fn main(ui: &mut Ui, mut a: Rect) {
     toggle.role = Role::Toggle(st.mixer);
     toggle.tip = Some(label.into());
 
-    // Use the tile area so the volume control and the tray stay under the pointer.
-    let mut tiles = a.cut_top(152.0);
-    if st.mixer {
-        ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        tiles.cut_bottom(12.0);
-        ui.out.body = Some((tiles, session_height(st)));
+    let mut foot = a.cut_bottom(36.0);
+    // Keep Edit reachable even when all shortcuts are on a short display.
+    let tiles = tile_height(st);
+    let tray_h = tray_height(st);
+    if tiles + tray_h > a.h + 0.5 {
+        let content = if st.mixer { 40.0 + session_height(st) } else { tiles };
+        ui.out.body = Some((a, content + tray_h));
     } else {
-        shortcuts(ui, tiles);
+        let mut area = a.cut_top(tiles);
+        if st.mixer {
+            ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+            area.cut_bottom(12.0);
+            ui.out.body = Some((area, session_height(st)));
+        } else {
+            shortcuts(ui, area);
+        }
+        tray_rows(ui, a);
     }
+    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
+    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    let edit = ui.icon_button(foot.cut_right(36.0), g::EDIT, tr("Edit buttons"), Act::Open(What::Quick(Quick::EditTiles)));
+    edit.tip = Some(tr("Edit buttons").into());
+    if let Some(b) = &st.battery {
+        ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
+        foot.cut_left(6.0);
+        let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
+        ui.text(&format!("{}%{left}", b.percent), foot, 12.5, 400, c.dim);
+    } else if let Some(m) = st.in_use.microphone.first() {
+        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
+        foot.cut_left(6.0);
+        ui.text(&format!("{} {}", st.app_name(m), tr("is listening")), foot, 12.5, 400, c.dim);
+    }
+}
+
+fn tray_rows(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let icons = tray(st);
     if !icons.is_empty() {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
@@ -232,46 +274,145 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
         a.cut_top(8.0);
     }
-    let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
-    if let Some(b) = &st.battery {
-        ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
-        foot.cut_left(6.0);
-        let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
-        ui.text(&format!("{}%{left}", b.percent), foot, 12.5, 400, c.dim);
-    } else if let Some(m) = st.in_use.microphone.first() {
-        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
-        foot.cut_left(6.0);
-        ui.text(&format!("{} {}", st.app_name(m), tr("is listening")), foot, 12.5, 400, c.dim);
+}
+
+fn tool_tile(tool: Capture) -> QuickTile {
+    match tool {
+        Capture::Region => QuickTile::Region,
+        Capture::Full => QuickTile::Full,
+        Capture::Text => QuickTile::Text,
+        Capture::Qr => QuickTile::Qr,
+        Capture::Picker => QuickTile::Picker,
+        Capture::Record => QuickTile::Record,
+    }
+}
+
+enum Symbol {
+    Glyph(char),
+    Tool(Capture),
+}
+
+impl Symbol {
+    fn draw(&self, ui: &Ui, r: Rect, color: Color) {
+        match *self {
+            Self::Tool(t) => capture_icon(ui, t, r, color),
+            Self::Glyph(g) => ui.p.icon(g, r, 17.0, color),
+        }
+    }
+}
+
+fn tile(ui: &Ui, t: QuickTile) -> (Symbol, &'static str, Option<bool>, Act) {
+    use QuickTile::*;
+    use Symbol::Glyph;
+    let (st, c) = (ui.st, ui.c);
+    let focus = st.timer.as_ref().is_some_and(|t| t.focus);
+    let capture = |tool: Capture| (Symbol::Tool(tool), tool.label(), None, Act::Capture(tool));
+    match t {
+        Quiet => (Glyph(g::BELL), tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+        Focus => (Glyph(g::FOCUS), tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
+        Theme => (Glyph(g::BRUSH), if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
+            let dark = c.dark;
+            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
+        }),
+        Screenshot => (Glyph(g::PICTURE), tr("Screenshot"), None, Act::Open(What::Quick(Quick::Capture))),
+        NightLight => (Glyph(g::NIGHT), tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
+        Cast => (Glyph(g::CAST), tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+        Accessibility => (Glyph(g::ACCESS), tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+        AlwaysOnTop => (Glyph(g::PIN), tr("Always on top"), None, Act::Open(What::Widget(Island::AlwaysOnTop))),
+        Picker => capture(Capture::Picker),
+        Region => capture(Capture::Region),
+        Full => capture(Capture::Full),
+        Text => capture(Capture::Text),
+        Qr => capture(Capture::Qr),
+        Record => capture(Capture::Record),
     }
 }
 
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 8] = [
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
-        }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Open(What::Quick(Quick::Capture))),
-        (g::PICKER, tr("Colour picker"), None, Act::Capture(Capture::Picker)),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
-    ];
-    let mut it = tiles.into_iter();
-    for _ in 0..2 {
-        for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some((gl, l, on, act)) = it.next() {
-                small(ui, r, gl, l, on, act);
+    let c = ui.c;
+    let edit = Act::Open(What::Quick(Quick::EditTiles));
+    if ui.st.cfg.quick_tiles.is_empty() {
+        ui.button(a.cut_top(66.0), Some(g::ADD), tr("Edit buttons"), Kind::Normal, edit);
+        return;
+    }
+    for row in ui.st.cfg.quick_tiles.chunks(4) {
+        for (&t, r) in row.iter().zip(a.cut_top(66.0).columns(4, 8.0)) {
+            let (icon, label, on, act) = tile(ui, t);
+            let lit = on == Some(true);
+            ui.material(r, 15.0, if lit { c.accent } else { c.card });
+            icon.draw(ui, rect(r.x, r.y + 9.0, r.w, 24.0), if lit { c.on_accent } else { c.text });
+            let caption = match t {
+                QuickTile::Text => tr("Text"),
+                QuickTile::Record => tr("Record"),
+                _ => label,
+            };
+            let size = (10.8 * (r.w - 6.0) / ui.p.measure(caption, 10.8, 400).max(1.0)).clamp(9.0, 10.8);
+            ui.center(caption, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), size, 400, if lit { c.on_accent } else { c.dim });
+            let s = ui.spot(r, label, 15.0, act);
+            s.alt = edit.clone();
+            if caption != label || size < 10.8 {
+                s.tip = Some(label.into());
+            }
+            if let Some(v) = on {
+                s.role = Role::Toggle(v);
             }
         }
         a.cut_top(8.0);
+    }
+}
+
+fn show_tile(t: QuickTile, show: bool) -> Act {
+    Act::Set(Rc::new(move |cfg| {
+        if show {
+            if !cfg.quick_tiles.contains(&t) {
+                cfg.quick_tiles.push(t);
+            }
+        } else {
+            cfg.quick_tiles.retain(|i| *i != t);
+        }
+    }))
+}
+
+fn move_tile(t: QuickTile, by: isize) -> Act {
+    Act::Set(Rc::new(move |cfg| {
+        let Some(i) = cfg.quick_tiles.iter().position(|v| *v == t) else { return };
+        let j = i.saturating_add_signed(by);
+        if j < cfg.quick_tiles.len() {
+            cfg.quick_tiles.swap(i, j);
+        }
+    }))
+}
+
+fn edit_tiles(ui: &mut Ui, mut a: Rect) {
+    let selected = &ui.st.cfg.quick_tiles;
+    let available: Vec<_> = QuickTile::ALL.iter().copied().filter(|t| !selected.contains(t)).collect();
+    for (enabled, tiles, title) in [(true, selected, tr("On the bar")), (false, &available, tr("Available buttons"))] {
+        if tiles.is_empty() {
+            continue;
+        }
+        ui.text(title, a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, ui.c.dim);
+        for (i, &t) in tiles.iter().enumerate() {
+            let r = a.cut_top(46.0).inset(0.0, 2.0);
+            let (icon, label, _, _) = tile(ui, t);
+            ui.material(r, 12.0, ui.c.card);
+            let mut row = r.inset(6.0, 0.0);
+            icon.draw(ui, row.cut_left(38.0), ui.c.text);
+            row.cut_left(4.0);
+            let name = if t == QuickTile::Theme { tr("Theme") } else { label };
+            let action = if enabled { tr("Remove from quick settings") } else { tr("Add to quick settings") };
+            let tip = format!("{action} · {name}");
+            let toggle = ui.icon_button(row.cut_right(34.0).center(30.0, 30.0), if enabled { g::CLOSE } else { g::ADD }, &tip, show_tile(t, !enabled));
+            toggle.tip = Some(tip);
+            if enabled {
+                for (glyph, by, text, can) in [(g::DOWN, 1, tr("Move down"), i + 1 < tiles.len()), (g::UP, -1, tr("Move up"), i != 0)] {
+                    let button = row.cut_right(34.0).center(30.0, 30.0);
+                    if can {
+                        ui.icon_button(button, glyph, &format!("{text} · {name}"), move_tile(t, by)).tip = Some(text.into());
+                    }
+                }
+            }
+            ui.text(name, row, 13.0, 500, ui.c.text);
+        }
     }
 }
 
@@ -295,13 +436,24 @@ fn capture(ui: &mut Ui, mut a: Rect) {
             ui.card(r);
             if r.h >= 66.0 {
                 let icon = rect(r.cx() - 19.0, r.cy() - 30.0, 38.0, 38.0);
-                ui.p.fill(icon, 12.0, accent.alpha(0.13));
+                ui.material(icon, 12.0, accent.alpha(0.13));
                 capture_icon(ui, tool, icon, accent);
                 ui.center(tool.label(), rect(r.x + 4.0, r.cy() + 13.0, r.w - 8.0, 19.0), 13.0, 600, c.text);
             } else {
                 ui.center(tool.label(), r.inset(4.0, 0.0), 13.0, 600, c.text);
             }
-            ui.spot(r, tool.label(), 16.0, Act::Capture(tool));
+            let t = tool_tile(tool);
+            let shown = ui.st.cfg.quick_tiles.contains(&t);
+            let action = if shown { tr("Remove from quick settings") } else { tr("Add to quick settings") };
+            let tip = format!("{action} · {}", tool.label());
+            let pin = show_tile(t, !shown);
+            ui.spot(r, tool.label(), 16.0, Act::Capture(tool)).alt = pin.clone();
+            let button = rect(r.right() - 32.0, r.y + 4.0, 28.0, 28.0);
+            ui.material(button, 14.0, if shown { c.accent } else { c.track });
+            ui.p.icon(if shown { g::CHECK } else { g::ADD }, button, 13.0, if shown { c.on_accent } else { c.text });
+            let s = ui.spot(button, &tip, 14.0, pin);
+            s.tip = Some(tip);
+            s.role = Role::Toggle(shown);
         }
         a.cut_top(TOOL_GAP);
     }
@@ -514,7 +666,18 @@ pub fn body(ui: &mut Ui, q: Quick) {
             a.cut_top(4.0);
             sessions(ui, a);
         }
-        Quick::Main if st.mixer => sessions(ui, a),
+        Quick::EditTiles => edit_tiles(ui, a),
+        Quick::Main if st.mixer && a.h == session_height(st) => sessions(ui, a),
+        Quick::Main => {
+            if st.mixer {
+                ui.text(tr("Volume mixer"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+                sessions(ui, a.cut_top(session_height(st)));
+                a.cut_top(12.0);
+            } else {
+                shortcuts(ui, a.cut_top(tile_height(st)));
+            }
+            tray_rows(ui, a);
+        }
         _ => {}
     }
 }
@@ -545,9 +708,9 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         let line = r.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
-        ui.p.fill(b, 3.0, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
-        ui.p.circle(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
+        ui.material(b, 3.0, c.track);
+        ui.material(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
+        ui.knob(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
         let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
         s.role = Role::Slider;
         s.glow = None;
@@ -558,6 +721,26 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_tools_can_be_added_removed_and_reordered_without_duplicates() {
+        let mut cfg = smooth_core::config::Config::default();
+        let apply = |cfg: &mut smooth_core::config::Config, action| {
+            let Act::Set(f) = action else { panic!("expected a config edit") };
+            f(cfg);
+        };
+        for tool in Capture::ALL {
+            let t = tool_tile(tool);
+            apply(&mut cfg, show_tile(t, true));
+            apply(&mut cfg, show_tile(t, true));
+            assert_eq!(cfg.quick_tiles.iter().filter(|v| **v == t).count(), 1);
+        }
+        let last = cfg.quick_tiles.len() - 1;
+        apply(&mut cfg, move_tile(QuickTile::Record, -1));
+        assert_eq!(cfg.quick_tiles[last - 1], QuickTile::Record);
+        apply(&mut cfg, show_tile(QuickTile::Record, false));
+        assert!(!cfg.quick_tiles.contains(&QuickTile::Record));
+    }
 
     #[test]
     fn mixer_keeps_volume_and_tray_in_place() {

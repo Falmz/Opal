@@ -442,8 +442,10 @@ impl Pill {
         let top = p.tint.0.mix(p.accent, 0.15).alpha(0.91);
         let bottom = p.tint.1.mix(p.solid, 0.16).alpha(0.94);
         unsafe {
-            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(top) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(bottom) }];
-            let stops = c.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let stop = |(position, col)| D2D1_GRADIENT_STOP { position, color: color(col) };
+            let plain = [(0., top), (1., bottom)].map(stop);
+            let liquid = p.liquid_tint().map(|(at, col)| stop((at, col.alpha(0.92))));
+            let stops = c.target.CreateGradientStopCollection(if p.liquid { &liquid } else { &plain }, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let gradient = c.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: glass.x, Y: glass.y }, endPoint: Vector2 { X: glass.x + 7.0, Y: glass.bottom() } },
                 None,
@@ -455,7 +457,7 @@ impl Pill {
         c.label(&self.suffix, glass.x + 11.0, y, p.text)?;
         let cap = rect(glass.right() - self.cap.width - 18.0, glass.y + 5.0, self.cap.width + 12.0, 18.0);
         c.fill(cap, 7.0, p.track)?;
-        c.stroke(cap.inset(0.5, 0.5), 6.5, 1.0, p.line)?;
+        c.stroke(cap.inset(0.5, 0.5), 6.5, 1.0, if p.liquid { p.rim.alpha(p.rim.a * 0.55) } else { p.line })?;
         c.label(&self.cap, cap.x + 6.0, y, p.dim)
     }
 }
@@ -571,6 +573,11 @@ mod tests {
         let pal = Palette::new(true, rgb(0xb498ff), 0.8);
         let canvas = renderer.hint("вет", TypingAccept::Tab, pal, 1.0, 280.0)?;
         let size = canvas.dib.size;
+        let mut glass = pal;
+        glass.liquid_glass();
+        let other = renderer.hint("вет", TypingAccept::Tab, glass, 1.0, 280.0)?;
+        assert_eq!(other.dib.size, size);
+        assert!(pixels(&other).bgra != pixels(&canvas).bgra);
         let visual = Visual::Hint { rest: "вет".into(), key: TypingAccept::Tab, below: false, eco: false };
         let request = Request { owner: 0, bounds: [0; 4], pal, visual, serial: 1, opacity: 100 };
         let popup = Popup::hidden(canvas, POINT::default(), request)?;

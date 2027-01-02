@@ -1300,7 +1300,7 @@ impl App {
         let glass = self.wallpaper_glass();
         let icons = self.st.cfg.bars().any(|b| b.icon_style == IconStyle::Wallpaper);
         let count = if glass || icons { self.screens.len() } else { 1 };
-        let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
+        let screens = self.screens.iter().take(count).map(|s| s.display.clone()).collect();
         jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass.then(|| self.st.cfg.look.wallpaper_blur()), icons);
         if self.st.cfg.needs_engine() {
             self.after(Tick::Engine, 0);
@@ -1314,7 +1314,7 @@ impl App {
         if self.game || !self.visible {
             self.after(Tick::Engine, 5000);
         } else if let Some(cache) = self.engine.take() {
-            let screens = self.screens.iter().map(|s| s.m.clone()).collect();
+            let screens = self.screens.iter().map(|s| s.display.clone()).collect();
             jobs::engine(&self.link, self.wallpaper_request, screens, cache);
         }
     }
@@ -1333,8 +1333,21 @@ impl App {
             .collect();
         (displays, active)
     }
+    fn overlay_bounds(&self, display: &util::Monitor) -> util::Monitor {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar {
+            display.work_area()
+        } else {
+            display.clone()
+        }
+    }
+
     fn build(&mut self) -> Result<()> {
         let (displays, active) = self.monitors();
+        // A display reset can briefly leave EnumDisplayMonitors empty. Keep
+        // the existing windows and let the usual retry/restore path handle it.
+        if active.is_empty() {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
         let target = self.st.bar_target.and_then(|id| self.st.display(id)).and_then(|old| displays.iter().find(|d| d.key == old.key)).map(|d| d.id);
         self.st.bar_target = target;
         self.st.local_tasks.retain(|id, _| displays.iter().any(|d| d.id == *id && self.st.bar_displays.iter().any(|old| old.id == *id && old.key == d.key)));
@@ -1342,8 +1355,9 @@ impl App {
         let pairs: Vec<_> = self.st.wins.iter().filter_map(|w| Some((w.hwnd, self.st.owner.get(&w.hwnd)?.clone()))).collect();
         self.st.arrange_local(&pairs);
         self.screens.clear();
-        for m in active {
-            self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
+        for display in active {
+            let bounds = self.overlay_bounds(&display);
+            self.screens.push(Overlay::new(&self.gfx, &self.st, &bounds, display)?);
         }
         for s in &self.screens {
             crate::drop::accept(s.input);
@@ -1365,17 +1379,19 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
-        let same = {
-            let (displays, now) = self.monitors();
-            displays == self.st.bar_displays && now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
-        };
-        if same {
+        let (displays, now) = self.monitors();
+        let same = self.failed == 0 && !now.is_empty() && displays == self.st.bar_displays && now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.display);
+        if same && now.iter().zip(&self.screens).all(|(a, b)| self.overlay_bounds(a) == b.m) {
             if self.gfx.recover() {
                 self.restyle();
             }
             return;
         }
+        let settings = self.shown.panel.clone().filter(|p| same && matches!(p.what, What::Settings(_)));
         self.start_over();
+        if let Some(p) = settings.filter(|_| self.failed == 0) {
+            self.open(p.what, Some(p.monitor), None);
+        }
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
@@ -1389,9 +1405,10 @@ impl App {
             self.failed = 0;
         } else {
             self.after(Tick::Display, 2000);
-            self.failed += 1;
+            self.failed = self.failed.saturating_add(1);
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
+                self.screens.clear();
                 crate::typing::stop();
                 keys::stop();
                 tray::stop();
@@ -1652,12 +1669,12 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.bar_for(s.m.id).edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        s.m.contains(x, y).then_some(if self.st.bar_for(s.m.id).edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
+        s.m.contains(x, y).then(|| s.point(x - s.m.x, 0).0)
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
@@ -1719,7 +1736,7 @@ impl App {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
             What::Start if self.st.bar_for(monitor).floating_panels => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Windows(_) | What::PinWindows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
@@ -2426,6 +2443,10 @@ impl App {
             }
             self.st.preview_typing();
         }
+        if was.general.replace_taskbar != now.general.replace_taskbar && !self.run.trial {
+            // Explorer restores the work area asynchronously.
+            self.after(Tick::Display, 400);
+        }
         if g(&was) != g(&now) || was.typing.enabled != now.typing.enabled {
             self.take_over();
             self.look_around();
@@ -2499,6 +2520,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        wins::release_pins(std::process::id());
         crate::record::shutdown();
         self.screen_time();
         self.save();

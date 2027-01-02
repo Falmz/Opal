@@ -33,7 +33,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     match m {
         Menu::App(id) => {
             let pinned = st.pins_for(monitor).contains(id);
-            let windows = st.windows_on(id, monitor).len();
+            let targets = st.windows_on(id, monitor);
+            let windows = targets.len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
             let mut v = vec![];
@@ -51,6 +52,14 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
+            if let [w] = targets.as_slice() {
+                if let Some(on) = w.pin {
+                    let label = if on { tr("Stop keeping on top") } else { tr("Pin above other windows") };
+                    v.push(i(if on { g::UNPIN } else { g::WINDOW }, label, Act::SetTopmost { hwnd: w.hwnd, pid: w.frame_pid, on: !on }));
+                }
+            } else if targets.iter().any(|w| w.pin.is_some()) {
+                v.push(i(g::WINDOW, tr("Pin above other windows"), Act::Open(What::PinWindows(id.clone()))));
+            }
             v.push(if pinned { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.bar_for(monitor).icons.contains_key(id) {
                 i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone()))
@@ -181,4 +190,24 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
     }
+}
+
+#[test]
+fn pin_commands_target_the_frame_or_offer_only_the_apps_windows() {
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: smooth_core::config::Lang::En, accent: None };
+    let mut st = State::new(Default::default(), look);
+    let menu = Menu::App("Notes".into());
+    let actions = |st: &State| items(st, 1, &menu).into_iter().flatten().map(|item| item.act);
+    st.owner.insert(7, "Notes".into());
+    st.wins.push(smooth_platform::wins::Win { hwnd: 7, frame_pid: 101, pid: 88, title: "Doc".into(), aumid: "Notes".into(), exe: String::new(), minimized: false, monitor: 1, pin: Some(false) });
+    assert!(actions(&st).any(|a| matches!(a, Act::SetTopmost { hwnd: 7, pid: 101, on: true })));
+    assert!(actions(&st).any(|a| matches!(a, Act::Pin(_))));
+    st.wins[0].pin = Some(true);
+    assert!(actions(&st).any(|a| matches!(a, Act::SetTopmost { hwnd: 7, on: false, .. })));
+    st.wins[0].pin = None;
+    assert!(!actions(&st).any(|a| matches!(a, Act::SetTopmost { .. })));
+    st.owner.insert(8, "Notes".into());
+    st.wins.push(smooth_platform::wins::Win { hwnd: 8, pin: Some(false), ..st.wins[0].clone() });
+    assert!(actions(&st).any(|a| matches!(a, Act::Open(What::PinWindows(id)) if id == "Notes")));
+    assert!(!actions(&st).any(|a| matches!(a, Act::SetTopmost { .. })));
 }

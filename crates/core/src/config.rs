@@ -72,6 +72,12 @@ impl Lang {
 }
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(QuickTile { Quiet, Focus, Theme, Screenshot, Picker, NightLight, Cast, Accessibility, Region, Full, Text, Qr, Record, AlwaysOnTop });
+
+impl QuickTile {
+    /// Keep the original eight actions for new and existing profiles alike.
+    pub const DEFAULT: &'static [QuickTile] = Self::ALL.split_at(8).0;
+}
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -118,6 +124,7 @@ pub enum Island {
     Ai,
     Github,
     ScreenTime,
+    AlwaysOnTop,
     Wallpaper,
     Tray,
 }
@@ -135,6 +142,7 @@ impl Island {
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
+        Island::AlwaysOnTop,
         Island::Wallpaper,
         Island::Tray,
     ];
@@ -144,9 +152,11 @@ impl Island {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Ordered quick actions. An explicit empty list hides all tiles.
+    pub quick_tiles: Vec<QuickTile>,
     pub general: General,
     pub look: Look,
     pub bar: Bar,
@@ -161,6 +171,26 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub typing: Typing,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            quick_tiles: QuickTile::DEFAULT.to_vec(),
+            general: General::default(),
+            look: Look::default(),
+            bar: Bar::default(),
+            monitor_bars: BTreeMap::new(),
+            home: Home::default(),
+            weather: WeatherCfg::default(),
+            search: SearchCfg::default(),
+            alerts: Alerts::default(),
+            games: Games::default(),
+            feeds: Feeds::default(),
+            ai: Ai::default(),
+            typing: Typing::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -587,6 +617,7 @@ impl Config {
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
         let mut c = Config {
+            quick_tiles: t.get("quick_tiles").and_then(|v| v.clone().try_into().ok()).unwrap_or_else(|| QuickTile::DEFAULT.to_vec()),
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
@@ -614,6 +645,8 @@ impl Config {
         c
     }
     pub fn repair(&mut self) {
+        let mut seen = [false; QuickTile::ALL.len()];
+        self.quick_tiles.retain(|tile| !std::mem::replace(&mut seen[*tile as usize], true));
         self.bar.repair();
         for profile in self.monitor_bars.values_mut() {
             profile.bar.repair();
@@ -651,6 +684,34 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_tiles_default_only_for_missing_or_invalid_lists() {
+        use QuickTile::*;
+        assert_eq!(QuickTile::DEFAULT, &[Quiet, Focus, Theme, Screenshot, Picker, NightLight, Cast, Accessibility]);
+        assert_eq!(Config::default().quick_tiles, QuickTile::DEFAULT);
+        for prefix in ["", "quick_tiles = ['unknown']\n"] {
+            let c = Config::parse(&format!("{prefix}[bar]\nmagnify = false"));
+            assert_eq!(c.quick_tiles, QuickTile::DEFAULT);
+            assert!(!c.bar.magnify);
+        }
+        let empty = Config::parse("quick_tiles = []");
+        assert!(empty.quick_tiles.is_empty());
+        assert_eq!(Config::parse(&toml::to_string_pretty(&empty).unwrap()), empty);
+    }
+
+    #[test]
+    fn quick_tiles_keep_first_occurrences_and_round_trip_custom_order() {
+        use QuickTile::*;
+        let mut c = Config::parse("quick_tiles = ['always-on-top', 'qr', 'always-on-top', 'night-light', 'qr']");
+        assert_eq!(c.quick_tiles, [AlwaysOnTop, Qr, NightLight]);
+        c.quick_tiles = QuickTile::ALL.iter().rev().copied().collect();
+        c.quick_tiles.push(Record);
+        c.repair();
+        assert!(c.quick_tiles.iter().eq(QuickTile::ALL.iter().rev()));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
     #[test]
     fn battery_island_is_added_only_on_import() {
         use Island::*;
@@ -810,6 +871,18 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn always_on_top_is_optional_and_remembers_its_position() {
+        assert!(!Config::default().bar.order.contains(&Island::AlwaysOnTop));
+        assert!(Island::ALL.contains(&Island::AlwaysOnTop) && !Island::AlwaysOnTop.fixed());
+        let c = Config::parse(
+            r#"[bar]
+order = ["status", "always-on-top", "pill", "apps", "always-on-top"]"#,
+        );
+        assert_eq!(c.bar.order, [Island::Status, Island::AlwaysOnTop, Island::Pill, Island::Apps]);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 

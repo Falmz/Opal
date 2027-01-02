@@ -318,6 +318,7 @@ impl Editor {
         let (w, h) = (a.w, a.h);
         let l = Layout::new(w, h, self.tool).editing(self.edit.is_some());
         let c = self.pal;
+        p.liquid_icons(c.liquid);
         let top = c.solid.mix(c.tint.0, 0.45).alpha(1.);
         let bottom = c.solid.mix(c.tint.1, 0.45).alpha(1.);
         p.fill_gradient(a, 0., &[(0., top), (1., bottom)], false);
@@ -342,18 +343,18 @@ impl Editor {
             after += 12.;
         }
         text(p, &info, rect(after + 10., TOP, info_w, 32.), 12.5, c.faint, Align::Left, 400);
-        p.fill(l.zoom, 12., c.card);
-        p.fill(l.card, ROW_RADIUS, c.card);
+        p.material(l.zoom, 12., c.card, &c);
+        p.material(l.card, ROW_RADIUS, c.card, &c);
         self.paint_image(p, l.canvas);
 
         let width_label = if matches!(self.tool, Tool::Text | Tool::Mosaic | Tool::Eraser) { tr("Size") } else { tr("Thickness") };
         for (pair, label) in [(l.ink, tr("Colour")), (l.width, width_label)] {
             if let Some((r, well)) = pair {
-                p.fill(r, ROW_RADIUS, c.card);
+                p.material(r, ROW_RADIUS, c.card, &c);
                 if well.x - r.x > ROW_PAD + 42. {
                     text(p, label, rect(r.x + ROW_PAD, r.y, well.x - r.x - ROW_PAD - 4., r.h), 13.5, c.text, Align::Left, 400);
                 }
-                p.fill(well, 12., c.well);
+                p.material(well, 12., c.well, &c);
             }
         }
 
@@ -363,13 +364,13 @@ impl Editor {
             let rail = l.rail - 24.;
             for (y, label, value) in [(90., tr("Font"), face.family.to_string()), (158., tr("Size"), format!("{} px", face.size))] {
                 let row = rect(12., y, rail, 36.);
-                p.fill(row, 11., c.card);
+                p.material(row, 11., c.card, &c);
                 text(p, label, rect(17., y - 24., rail - 10., 22.), 12., c.dim, Align::Left, 600);
                 let size = if p.measure(&value, 12.5, 600) > rail - 56. { 11. } else { 12.5 };
                 text(p, &value, row.inset(25., 0.), size, c.text, Align::Center, 600);
             }
             let row = rect(12., 250., rail, 40.);
-            p.fill(row, 11., c.card);
+            p.material(row, 11., c.card, &c);
             let swatch = rect(24., 260., 20., 20.);
             p.fill(swatch, 6., rgb(u32::from_be_bytes([0, r, g, b])));
             p.stroke(swatch, 6., 1., c.line);
@@ -386,7 +387,7 @@ impl Editor {
         } else if selecting && l.card.w >= 558. && self.reading.selection.active() {
             let sample = self.reading.selected().chars().take(140).collect::<String>().replace("\r\n", "  ·  ");
             let line = rect(x, h - 62., l.card.w - 435., 44.);
-            p.fill(line, ROW_RADIUS, c.card);
+            p.material(line, ROW_RADIUS, c.card, &c);
             text(p, &sample, line.inset(14., 0.), 13.5, c.text, Align::Left, 400);
         }
 
@@ -402,11 +403,15 @@ impl Editor {
                 c.text
             };
             if save {
-                p.fill(r, 12., if hot { c.accent.mix(c.text, 0.14) } else { c.accent });
+                p.material(r, 12., if hot { c.accent.mix(c.text, 0.14) } else { c.accent }, &c);
             } else if button == Action::Width(if self.tool == Tool::Eraser { self.eraser } else { self.width }) || button == Action::Smooth(self.smoothing) {
-                p.fill(r, 9.5, c.raised);
+                p.material(r, 9.5, c.raised, &c);
             } else if hot {
-                p.fill(r, 10., c.glow);
+                p.material(r, 10., c.glow, &c);
+            } else if c.liquid && selected {
+                p.material(r, 12., c.card, &c);
+            } else if c.liquid && matches!(button, Action::Undo | Action::Redo | Action::Rotate | Action::Close) {
+                p.icon_plate(r.center(28., 28.), &c, if self.enabled(button) { 1. } else { 0.4 });
             }
             if selected {
                 p.stroke(r.inset(1., 1.), 12., 2., c.accent);
@@ -418,6 +423,9 @@ impl Editor {
                 Action::Tool(_) | Action::Save | Action::Open | Action::Copy => {
                     let mut q = r.inset(11., 0.);
                     let glyph = q.cut_left(18.);
+                    if c.liquid && !save && !selected && !hot {
+                        p.icon_plate(glyph.center(26., 26.), &c, 1.);
+                    }
                     match button {
                         Action::Tool(t) => tool_icon(p, t, glyph, if selected { c.accent } else { c.dim }),
                         Action::Open => p.icon(g::FOLDER, glyph, 15., c.dim),
@@ -441,7 +449,7 @@ impl Editor {
                     let active = matches!(style, Style::Bold) && face.weight >= 600 || matches!(style, Style::Italic) && face.italic;
                     let symbol = matches!(style, Style::Prev | Style::Next | Style::Smaller | Style::Larger);
                     if !symbol {
-                        p.fill(
+                        p.material(
                             r,
                             11.,
                             if active {
@@ -451,6 +459,7 @@ impl Editor {
                             } else {
                                 c.card
                             },
+                            &c,
                         );
                     }
                     text(p, button.label(), r, if symbol { 19. } else { 12.5 }, if active { c.on_accent } else { fg }, Align::Center, 600);
@@ -458,7 +467,7 @@ impl Editor {
                 Action::SelectAll | Action::CopyText | Action::EditText | Action::ApplyText | Action::CancelText => {
                     let primary = matches!(button, Action::CopyText | Action::ApplyText) && self.enabled(button);
                     let bg = if primary { c.accent } else { c.card };
-                    p.fill(r, ROW_RADIUS, if hot { bg.mix(c.text, 0.13) } else { bg });
+                    p.material(r, ROW_RADIUS, if hot { bg.mix(c.text, 0.13) } else { bg }, &c);
                     let col = if primary { c.on_accent } else { fg };
                     text(p, button.label(), r, 13., col, Align::Center, 600);
                     if self.keyboard == Some(button) {

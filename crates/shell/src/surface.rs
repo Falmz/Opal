@@ -237,8 +237,9 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
-    marquee: Option<(Rect, String, Marquee)>,
+    marquee: Option<(Rect, String, Marquee, f32)>,
     sprites: HashMap<String, Live>,
+    sprite_background: f32,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
@@ -268,6 +269,7 @@ impl Page {
             wave: None,
             marquee: None,
             sprites: HashMap::new(),
+            sprite_background: 1.,
             gone: vec![],
             turned: false,
             held: None,
@@ -399,13 +401,14 @@ impl Page {
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
-                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t) {
+                let opacity = cx.st.bar_for(cx.ctx.monitor).panel_opacity;
+                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t || m.3 != opacity) {
                     if let Some(m) = self.marquee.take() {
                         self.drop_part(&m.2.visual);
                     }
-                    let m = Marquee::new(cx.gfx, r, k, &t, s)?;
+                    let m = Marquee::new(cx.gfx, r, k, &t, s, opacity)?;
                     kids.InsertAtTop(&m.visual)?;
-                    self.marquee = Some((r, t, m));
+                    self.marquee = Some((r, t, m, opacity));
                 }
             }
             None => {
@@ -438,6 +441,9 @@ impl Page {
         let kids = self.above.Children()?;
         let list = std::mem::take(&mut self.out.sprites);
         let first = self.sprites.is_empty();
+        let opacity = cx.st.bar_for(cx.ctx.monitor).panel_opacity;
+        let contrast_changed = self.sprite_background.min(0.5) != opacity.min(0.5);
+        self.sprite_background = opacity;
         let mut old = std::mem::take(&mut self.sprites);
         for s in &list {
             let r = px(s.r, k);
@@ -459,7 +465,7 @@ impl Page {
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
                 }
                 _ => {
-                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
+                    let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w || contrast_changed && matches!(s.draw, Drawn::Letter(..));
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
@@ -472,6 +478,7 @@ impl Page {
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
+                            p.bar_contrast(opacity);
                             draw_sprite(p, &cx.st.pal, &s.draw, a)
                         })?;
                         l.stretch()?;

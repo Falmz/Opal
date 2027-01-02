@@ -100,7 +100,7 @@ pub fn draw(ui: &mut Ui) {
         let done = r.w * v;
         for (x, w, back, ink) in [(done, r.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
             ui.p.clip(rect(r.x + x, r.y, w, r.h));
-            ui.p.fill(r, 14.0, back);
+            ui.material(r, 14.0, back);
             ui.center(label, r, 13.0, 600, ink);
             ui.p.unclip();
         }

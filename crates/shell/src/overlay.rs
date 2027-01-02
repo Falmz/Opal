@@ -135,7 +135,10 @@ pub enum Slot {
 }
 
 pub struct Overlay {
+    /// Window bounds, excluding any space reserved by the native taskbar.
     pub m: Monitor,
+    /// Wallpaper and display sampling always use the physical monitor.
+    pub display: Monitor,
     pub scale: f32,
     pub ctx: Ctx,
     pub show: isize,
@@ -182,14 +185,14 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
+    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor, display: Monitor) -> Result<Overlay> {
         let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+        Self::inside(gfx, st, m, display, show, input).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
         })
     }
-    fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
+    fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, display: Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.size_for(m.id).factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
@@ -205,6 +208,7 @@ impl Overlay {
         let o = Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
+            display,
             scale,
             show,
             input,
@@ -261,7 +265,13 @@ impl Overlay {
             _ if solid => Backdrop::Solid,
             Some(b) => {
                 let l = self.gfx.layer()?;
-                l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
+                // Crop the virtual desktop image instead of squeezing it into
+                // the smaller work area when both bars are on screen.
+                let (d, m) = (&self.display, &self.m);
+                let sx = b.w as f32 / d.w as f32;
+                let sy = b.h as f32 / d.h as f32;
+                let image = rect((d.x - m.x) as f32 * sx, (d.y - m.y) as f32 * sy, b.w as f32, b.h as f32);
+                l.paint((m.w as f32 * sx).round().max(1.), (m.h as f32 * sy).round().max(1.), 1.0, |p| p.image(b, image, 0.0, 1.0))?;
                 l.stretch()?;
                 let brush = l.brush().cast()?;
                 self.wall = Some(l);
