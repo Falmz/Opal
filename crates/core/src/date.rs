@@ -109,7 +109,7 @@ pub fn span(secs: i64) -> String {
     if (1..60).contains(&secs) {
         return format!("{secs}{seconds}");
     }
-    let m = (secs.max(0) + 30) / 60;
+    let m = secs.max(0).saturating_add(30) / 60;
     if crate::i18n::russian() && m >= 60 {
         if m % 1440 == 0 {
             return format!("{}{days}", m / 1440);

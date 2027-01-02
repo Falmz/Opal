@@ -134,6 +134,7 @@ pub fn readable(mut out: Color) -> Color {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    pub liquid: bool,
     pub text: Color,
     pub dim: Color,
     pub faint: Color,
@@ -183,6 +184,50 @@ macro_rules! palette_fields {
 }
 
 impl Palette {
+    /// Keep the hue, status colours and accent of the selected palette.
+    /// User overrides are applied after this material is selected.
+    pub fn liquid_glass(&mut self) {
+        self.liquid = true;
+        let dark = self.dark;
+        let ice = self.accent.mix(Color::WHITE, 0.78);
+        self.rim = ice.mix(Color::WHITE, 0.65).alpha(if dark { 0.78 } else { 0.97 });
+        let (top, bottom) = self.tint;
+        self.tint = (top.mix(ice, if dark { 0.075 } else { 0.20 }).alpha(top.a), bottom.mix(self.accent, if dark { 0.045 } else { 0.07 }).alpha(bottom.a));
+        self.dim = self.dim.alpha(self.dim.a.max(0.82));
+        self.faint = self.faint.alpha(self.faint.a.max(0.68));
+        self.card = self.card.mix(ice, 0.24).alpha(if dark { 0.088 } else { 0.41 });
+        self.track = self.track.alpha(if dark { 0.16 } else { 0.105 });
+        self.well = if dark { self.solid.alpha(0.34) } else { self.well.alpha(0.095) };
+        self.raised = ice.alpha(if dark { 0.25 } else { 0.90 });
+        self.glow = if dark { ice.alpha(0.14) } else { self.accent.alpha(0.105) };
+        self.line = self.line.alpha(if dark { 0.15 } else { 0.13 });
+    }
+
+    /// The same optical layers are used by Composition and the offline renderer.
+    pub fn liquid_tint(&self) -> [(f32, Color); 5] {
+        let (a, b) = self.tint;
+        let highlight = |c: Color, amount| c.mix(Color::WHITE, amount).alpha(c.a);
+        [
+            (0., highlight(a, if self.dark { 0.19 } else { 0.72 })),
+            (0.13, highlight(a, if self.dark { 0.045 } else { 0.35 })),
+            (0.46, a.mix(b, 0.55)),
+            (0.85, b),
+            (1., highlight(b, if self.dark { 0.09 } else { 0.49 })),
+        ]
+    }
+
+    /// Opposing glints follow the rounded silhouette, even as it stretches.
+    pub fn liquid_edge(&self) -> [(f32, Color); 6] {
+        let light = |opacity| self.rim.alpha(self.rim.a * opacity);
+        [(0., light(0.74)), (0.12, self.rim), (0.37, light(0.36)), (0.59, light(0.19)), (0.87, light(0.93)), (1., light(0.56))]
+    }
+
+    pub fn liquid_bevel(&self) -> [(f32, Color); 4] {
+        let light = |opacity| self.rim.alpha(self.rim.a * opacity);
+        let shade = self.solid.mix(Color::BLACK, 0.65).alpha(self.rim.a * if self.dark { 0.24 } else { 0.13 });
+        [(0., light(0.20)), (0.38, light(0.02)), (0.80, shade), (1., light(0.28))]
+    }
+
     palette_fields! {
         "text" => text,
         "dim" => dim,
@@ -264,6 +309,7 @@ impl Palette {
             let deep = Color::from_hsl(h, 0.20, 0.055);
             Self {
                 dark,
+                liquid: false,
                 text: rgb(0xf6f6f8),
                 dim: Color::WHITE.alpha(0.66),
                 faint: Color::WHITE.alpha(0.42),
@@ -292,6 +338,7 @@ impl Palette {
             }
             Self {
                 dark,
+                liquid: false,
                 text: rgb(0x16161a),
                 dim: Color::BLACK.alpha(0.62),
                 faint: Color::BLACK.alpha(0.44),
@@ -317,6 +364,28 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn liquid_glass_keeps_tint_strength_and_readable_text_in_both_modes() {
+        for dark in [false, true] {
+            for tint in [0.3, 0.62, 0.95] {
+                let mut p = Palette::new(dark, rgb(0x529cfa), tint);
+                let original = p;
+                p.liquid_glass();
+                assert_eq!((original.tint.0.a, original.tint.1.a), (p.tint.0.a, p.tint.1.a));
+                assert_eq!((original.accent, original.good, original.warn, original.bad), (p.accent, p.good, p.warn, p.bad));
+                for (_, color) in p.liquid_tint() {
+                    assert!(p.text.contrast(color) >= 4.5);
+                }
+                for stops in [&p.liquid_tint()[..], &p.liquid_bevel(), &p.liquid_edge()] {
+                    assert!(stops.windows(2).all(|s| s[0].0 < s[1].0));
+                    assert!(stops.iter().all(|(_, c)| (0.0..=1.0).contains(&c.a)));
+                }
+                p.rim = Color::WHITE.alpha(0.);
+                assert!(p.liquid_edge().iter().chain(&p.liquid_bevel()).all(|(_, c)| c.a == 0.));
+            }
+        }
+    }
+
     #[test]
     fn rgba_preserves_all_opacity_values_and_keeps_rgb_compatible() {
         assert_eq!(Color::parse_rgba(" #04AdFe "), Some(rgb(0x04adfe)));

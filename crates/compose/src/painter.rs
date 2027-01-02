@@ -238,6 +238,17 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
         }
     }
+    pub fn stroke_gradient(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)], diagonal: bool) {
+        if !self.sees(a) || a.w.min(a.h) <= width {
+            return;
+        }
+        let a = a.inset(width / 2.0, width / 2.0);
+        let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
+        let end = (if diagonal { a.right() } else { a.x }, a.bottom());
+        if let Some(b) = self.gradient(stops, (a.x, a.y), end) {
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
+        }
+    }
     pub fn stroke(&self, a: Rect, radius: f32, width: f32, col: Color) {
         let a = a.inset(width / 2.0, width / 2.0);
         let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);

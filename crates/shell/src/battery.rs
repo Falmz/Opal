@@ -3,6 +3,77 @@ use crate::jobs::{Link, Msg};
 use batteryhub::DeviceStatus;
 use std::borrow::Cow;
 use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Default, PartialEq, Eq)]
+enum Poll {
+    #[default]
+    Idle,
+    Running,
+    // The device library has process-wide caches. Wait for this call to exit
+    // before starting another, but never publish its pre-reset readings.
+    Obsolete,
+}
+
+#[derive(Default)]
+pub struct Monitor {
+    poll: Poll,
+    next: Option<Instant>,
+    last_attempt: Option<Instant>,
+}
+
+impl Monitor {
+    pub fn busy(&self) -> bool {
+        self.poll != Poll::Idle
+    }
+
+    pub fn reset(&mut self) {
+        if self.busy() {
+            self.poll = Poll::Obsolete;
+        }
+        self.next = None;
+        self.last_attempt = None;
+    }
+
+    /// One plug-in can generate many broadcasts, including changes unrelated
+    /// to batteries. Keep the first deadline and limit automatic extra reads.
+    pub fn devices_changed(&mut self, now: Instant) {
+        let settle = now + Duration::from_secs(2);
+        let at = self.last_attempt.map_or(settle, |last| settle.max(last + Duration::from_secs(15)));
+        self.next = Some(self.next.map_or(at, |t| t.min(at)));
+    }
+
+    pub fn deadline(&mut self, now: Instant, active: bool) -> Option<Instant> {
+        if !active || self.busy() {
+            return None;
+        }
+        Some(*self.next.get_or_insert(now + Duration::from_millis(250)))
+    }
+
+    pub fn start(&mut self, now: Instant, manual: bool, idle: bool) -> bool {
+        if self.busy() || (!manual && self.next.is_some_and(|t| t > now)) {
+            return false;
+        }
+        // A broadcast storm must not shorten the idle backoff either.
+        self.last_attempt = Some(now);
+        if !manual && idle {
+            self.next = Some(now + Duration::from_secs(10));
+            return false;
+        }
+        self.next = None;
+        self.poll = Poll::Running;
+        true
+    }
+
+    pub fn finish(&mut self, now: Instant) -> bool {
+        if std::mem::take(&mut self.poll) != Poll::Running {
+            return false;
+        }
+        // A device may have been attached while the previous list was read.
+        self.next.get_or_insert(now + Duration::from_secs(60));
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -12,7 +83,7 @@ pub enum Phase {
     Failed,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Phase,
     pub devices: Vec<Device>,
@@ -20,7 +91,7 @@ pub struct Snapshot {
 
 /// Only presentation data crosses back to the UI. In particular, hardware IDs,
 /// receiver keys and paths are not part of the shell state or saved profile.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Device {
     pub glyph: char,
     pub name: String,
@@ -160,12 +231,54 @@ fn russian_detail(part: &str) -> Cow<'_, str> {
     .into()
 }
 
+// Device-supplied labels also appear in tooltips and accessibility names.
+// Keep them single-line and prevent direction overrides from affecting the
+// charge level or the next device. Bound the work even for a malformed label.
+fn label(text: String, limit: usize) -> String {
+    // Keep ordinary driver strings (including intentional spacing) in place.
+    if text.len() <= limit && text.capacity() <= limit * 4 && text.trim() == text && text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return text;
+    }
+    let mut result = String::new();
+    let mut space = false;
+    for c in text.chars().take(limit) {
+        if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            space = !result.is_empty();
+            continue;
+        }
+        if space {
+            result.push(' ');
+            space = false;
+        }
+        result.push(c);
+    }
+    result
+}
+
+fn percent(value: i32) -> i32 {
+    if (0..=100).contains(&value) {
+        value
+    } else {
+        -1
+    }
+}
+
 impl From<DeviceStatus> for Device {
-    fn from(s: DeviceStatus) -> Self {
+    fn from(mut s: DeviceStatus) -> Self {
+        // Normalize before asking the library for charge flags: an invalid
+        // value above 100 would otherwise turn into a full battery.
+        s.percent = percent(s.percent);
+        s.dock_percent = s.dock_percent.filter(|p| (0..=100).contains(p));
+        let detail = label(std::mem::take(&mut s.detail), 256);
         let mut parts = Vec::new();
-        if !s.detail.is_empty() {
-            parts.push(s.detail.clone());
-        } else if let Some(buds) = s.buds {
+        if !detail.is_empty() {
+            parts.push(detail);
+        } else if let Some(mut buds) = s.buds {
+            buds.left = percent(buds.left);
+            buds.right = percent(buds.right);
             parts.extend(buds.levels());
             if let Some((p, charging)) = buds.case.filter(|(p, _)| (0..=100).contains(p)) {
                 parts.push(format!("Case {p}%{}", if charging { " ⚡" } else { "" }));
@@ -174,14 +287,17 @@ impl From<DeviceStatus> for Device {
         if let Some(dock) = s.dock_text() {
             parts.push(format!("Dock {dock}"));
         }
+        let charging = s.has_live_state() && s.shows_charging();
+        let full = s.has_live_state() && s.shows_full();
+        let name = label(s.name, 128);
         Self {
             glyph: s.kind.glyph(),
-            charging: s.has_live_state() && s.shows_charging(),
-            full: s.has_live_state() && s.shows_full(),
-            name: if s.name.trim().is_empty() { s.kind.label() } else { s.name },
-            via: s.via,
-            percent: u8::try_from(s.percent).ok().filter(|v| *v <= 100),
-            level: s.level_text,
+            charging,
+            full,
+            name: if name.is_empty() { s.kind.label() } else { name },
+            via: label(s.via, 64),
+            percent: u8::try_from(s.percent).ok(),
+            level: label(s.level_text, 64),
             detail: parts.join(" · "),
             asleep: s.asleep,
             connected: s.connected,
@@ -191,6 +307,16 @@ impl From<DeviceStatus> for Device {
 }
 
 impl Snapshot {
+    /// Only the open widget shows the busy indicator. An unchanged background
+    /// reading should not rebuild the bar or replace all of its strings.
+    pub fn accept(&mut self, next: Self, widget_open: bool) -> bool {
+        if *self == next {
+            return widget_open;
+        }
+        *self = next;
+        true
+    }
+
     pub fn ready(readings: Vec<DeviceStatus>) -> Self {
         let mut devices: Vec<_> = readings.into_iter().filter(|s| !s.is_system()).map(Device::from).collect();
         // Put batteries that need attention first. Receivers without a connected
@@ -234,6 +360,116 @@ mod tests {
 
     fn reading(percent: i32) -> DeviceStatus {
         DeviceStatus { percent, kind: DeviceKind::Mouse, ..Default::default() }
+    }
+
+    #[test]
+    fn reconnects_coalesce_without_postponing_the_first_deadline() {
+        let mut m = Monitor::default();
+        let t = Instant::now();
+        assert!(m.start(t, true, false));
+        assert!(m.finish(t));
+        assert_eq!(m.deadline(t, true), Some(t + Duration::from_secs(60)));
+        for i in 1..=1000 {
+            m.devices_changed(t + Duration::from_millis(i));
+        }
+        let first = t + Duration::from_secs(15);
+        assert_eq!(m.deadline(t, true), Some(first));
+        assert!(!m.start(t, false, false));
+        assert!(m.start(first, false, false));
+        assert!(!m.start(first, true, false));
+        let later = first + Duration::from_secs(22);
+        m.devices_changed(later);
+        assert_eq!(m.deadline(later, true), None);
+        assert!(m.finish(later));
+        assert_eq!(m.deadline(later, true), Some(later + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn reset_rejects_late_readings_without_overlapping_workers() {
+        let mut m = Monitor::default();
+        let t = Instant::now();
+        assert!(m.start(t, true, false));
+        m.reset();
+        m.reset();
+        assert!(m.busy());
+        assert!(!m.start(t, true, false));
+        assert!(!m.finish(t));
+        assert!(!m.busy());
+        assert_eq!(m.deadline(t, false), None);
+        let next = m.deadline(t, true).unwrap();
+        assert_eq!(next, t + Duration::from_millis(250));
+        assert!(m.start(next, false, false));
+        m.reset();
+        m.devices_changed(next);
+        assert!(!m.finish(next));
+        let resume = next + Duration::from_secs(2);
+        assert_eq!(m.deadline(next, true), Some(resume));
+        assert!(m.start(resume, false, false));
+        assert!(m.finish(resume));
+    }
+
+    #[test]
+    fn hidden_or_idle_does_not_poll_and_manual_refresh_can_skip_the_wait() {
+        let mut m = Monitor::default();
+        let t = Instant::now();
+        m.devices_changed(t);
+        let due = t + Duration::from_secs(2);
+        assert_eq!(m.deadline(due, false), None);
+        assert_eq!(m.deadline(due, true), Some(due));
+        assert!(!m.start(due, false, true));
+        m.devices_changed(due);
+        assert_eq!(m.deadline(due, true), Some(due + Duration::from_secs(10)));
+        assert!(m.start(due, true, true));
+        assert!(m.finish(due));
+        assert_eq!(m.deadline(due, true), Some(due + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn device_labels_cannot_reorder_or_overflow_the_tooltip() {
+        let d = Device::from(DeviceStatus {
+            name: " \tŁódź\r\n  Мышь\u{202e} X\u{2069} ".into(),
+            via: "USB\0cable".into(),
+            level_text: "\u{2066}Low\u{2069}".into(),
+            detail: "🔋".repeat(10_000),
+            ..reading(20)
+        });
+        assert_eq!(d.name, "Łódź Мышь X");
+        assert_eq!(d.via, "USB cable");
+        assert_eq!(d.level, "Low");
+        assert_eq!(d.detail.chars().count(), 256);
+        let unnamed = Device::from(DeviceStatus { name: "\u{202e}\r\n\0 ".into(), ..reading(73) });
+        assert_eq!(unnamed.name, "Mouse");
+    }
+
+    #[test]
+    fn invalid_percentages_do_not_claim_full_charge_or_leak_into_details() {
+        let buds = Buds { left: 101, right: 0, case: Some((300, true)), ..Default::default() };
+        for invalid in [-5, 101, i32::MAX] {
+            let d = Device::from(DeviceStatus { buds: Some(buds), dock_percent: Some(invalid), charging: true, ..reading(invalid) });
+            assert_eq!(d.percent, None);
+            assert!(d.charging && !d.full);
+            assert_eq!(d.detail, "L: –, R: 0%");
+        }
+        let d = Device::from(DeviceStatus { full: true, dock_percent: Some(100), ..reading(-1) });
+        assert!(d.full);
+        assert_eq!(d.detail, "Dock full");
+    }
+
+    #[test]
+    fn identical_background_readings_keep_the_existing_snapshot() {
+        let snapshot = || Snapshot::ready(vec![reading(55)]);
+        let mut hub = Snapshot::default();
+        assert!(hub.accept(snapshot(), false));
+        let previous = hub.devices.as_ptr();
+        assert!(!hub.accept(snapshot(), false));
+        assert_eq!(hub.devices.as_ptr(), previous);
+        assert!(hub.accept(snapshot(), true));
+        assert_eq!(hub.devices.as_ptr(), previous);
+        assert!(hub.accept(Snapshot::ready(vec![reading(54)]), false));
+        assert_eq!(hub.live().next().unwrap().percent, Some(54));
+        assert!(hub.accept(Snapshot::failed(), false));
+        assert!(!hub.accept(Snapshot::failed(), false));
+        assert!(hub.accept(Snapshot::ready(vec![]), false));
     }
 
     #[test]

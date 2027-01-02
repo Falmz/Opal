@@ -2,6 +2,8 @@
 //!
 //! The shape is five numbers in one property set. Springs run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
+pub mod lens;
+mod liquid;
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
@@ -39,6 +41,8 @@ pub enum Backdrop {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
+    scale: f32,
+    lens: Option<lens::Lens>,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
 }
@@ -55,7 +59,14 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, scale, lens: None, shadow: nine, shadow_reach: reach })
+    }
+
+    /// Brush resources are shared across a display just like the shadow.
+    /// A compositor that rejects the effect can still show the static bevel.
+    pub fn with_refraction(mut self, gfx: &Rc<Gfx>, amount: u8) -> Self {
+        self.lens = if amount == 0 || matches!(self.backdrop, Backdrop::Solid) { None } else { lens::Lens::new(gfx, self.scale, amount, &self.backdrop).ok() };
+        self
     }
 }
 
@@ -94,6 +105,8 @@ pub struct Glass {
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
+    reflection: RefCell<Option<liquid::Reflection>>,
+    lens: RefCell<Option<ContainerVisual>>,
     background_opacity: Cell<f32>,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
@@ -173,6 +186,8 @@ impl Glass {
             tint,
             shadow,
             rim,
+            reflection: RefCell::new(None),
+            lens: RefCell::new(None),
             background_opacity: Cell::new(1.0),
             content,
             above,
@@ -210,7 +225,8 @@ impl Glass {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+                    let saturation = if p.dark { 1.55 } else { 1.35 };
+                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, saturation + if p.liquid { 0.18 } else { 0.0 });
                     let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
                     brush.SetSourceParameter(h!("behind"), &behind)?;
                     self.backdrop.SetBrush(&brush)?;
@@ -242,19 +258,8 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
-        let tint = c.CreateLinearGradientBrush()?;
-        tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
-        self.tint.SetBrush(&tint)?;
-
-        let rim = c.CreateLinearGradientBrush()?;
-        rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
+        self.set_lens(s.lens.as_ref().filter(|_| p.liquid))?;
+        self.finish(p, s.scale)?;
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
@@ -272,6 +277,12 @@ impl Glass {
         self.tint.SetOpacity(opacity)?;
         self.shadow.SetOpacity(opacity)?;
         self.rim.SetOpacity(opacity)?;
+        if let Some(lens) = &*self.lens.borrow() {
+            lens.SetOpacity(opacity)?;
+        }
+        if let Some(light) = &*self.reflection.borrow() {
+            light.opacity(opacity)?;
+        }
         if let Some(frost) = &*self.frost.borrow() {
             frost.SetOpacity(opacity)?;
         }

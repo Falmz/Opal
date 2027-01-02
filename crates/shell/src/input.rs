@@ -27,6 +27,7 @@ pub enum Grab {
         slot: Slot,
         place: Place,
         label: String,
+        target: Option<String>,
         button: Button,
         x: f32,
         y: f32,
@@ -221,6 +222,14 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
+        if self.st.pal.liquid && !self.motion.reduced {
+            if let (Some((_, slot, _)), Some((x, y))) = (hit, at) {
+                let screen = &self.screens[n];
+                if let Some(s) = screen.surface(slot) {
+                    let _ = s.glass.reflect(Some(((x - s.rect.x) * screen.scale, (y - s.rect.y) * screen.scale)));
+                }
+            }
+        }
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
@@ -232,7 +241,10 @@ impl App {
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
-                let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| {
+                    let _ = s.glass.reflect(None);
+                    s.page.hover(cx, None)
+                });
                 if let Slot::Bar(i) = slot {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
@@ -386,7 +398,8 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                let target = crate::search::target(&self.st, &spot.act).map(str::to_owned);
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), target, button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
     }
@@ -424,13 +437,13 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, target, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                if hit != Some((slot, Some(place))) || spot.label != label || crate::search::target(&self.st, &spot.act) != target.as_deref() {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -546,6 +559,7 @@ impl App {
             Slide::TypingDelay => self.set(|c| c.typing.delay_ms = (5.0 + 495.0 * v).round() as u16),
             Slide::TypingOpacity => self.set(|c| c.typing.opacity = (30.0 + 70.0 * v).round() as u8),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Refraction => self.set(|c| c.look.refraction = (100. * v).round() as u8),
             Slide::PanelTransparency => self.set_bar(self.st.bar_target, |c| c.bar.panel_opacity = (100.0 - (100.0 * v).round()) / 100.0),
             Slide::IconTransparency => self.set_bar(self.st.bar_target, |c| c.bar.icon_opacity = (100.0 - (100.0 * v).round()) / 100.0),
             Slide::Channel(channel) => {
@@ -702,14 +716,14 @@ impl App {
                 let s = t.selected();
                 // A password is never copied out.
                 if !s.is_empty() && f != Field::WifiPassword {
-                    clipboard::write(host, &clipboard::Clip::Text(s));
-                    if k == VK_X {
+                    let copied = clipboard::write(host, &clipboard::Clip::Text(s));
+                    if k == VK_X && copied {
                         t.insert("");
                     }
                 }
             }
             VK_V if ctrl => {
-                if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
+                if let Some(s) = clipboard::read_text(host) {
                     t.insert(&s);
                 }
             }
@@ -738,12 +752,23 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
+                self.to.files.cancel();
+                self.cancel(Tick::Files);
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
-                self.later(Tick::Files, 120);
+                if self.st.cfg.search.files && smooth_platform::files::eligible(self.st.draft(f).trim()) {
+                    self.after(Tick::Files, 120);
+                }
                 self.dirty |= topic::SEARCH;
             }
             Field::TypingDemo => self.st.preview_typing(),
-            Field::Town => self.later(Tick::Towns, 350),
+            Field::Town => {
+                self.to.feeds.towns.cancel();
+                if !self.st.towns.is_empty() {
+                    self.st.towns.clear();
+                    self.dirty |= topic::VIEW;
+                }
+                self.later(Tick::Towns, 350);
+            }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             _ => {}
@@ -948,7 +973,10 @@ impl App {
                 self.show_focus(None);
             }
         }
-        if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
+        if let Some((w, slot, _)) = self.hover.filter(|h| swapped.contains(&(h.0, h.1))) {
+            if let Some(s) = self.index(w).and_then(|n| self.screens[n].surface(slot)) {
+                let _ = s.glass.reflect(None);
+            }
             self.hover = None;
         }
         if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
@@ -1120,12 +1148,12 @@ impl App {
         }
     }
     fn filter_switcher(&mut self) {
-        let q = self.st.draft(Field::Filter).trim().to_string();
+        let q = self.st.draft(Field::Filter).trim();
+        let matcher = smooth_core::search::Query::new(q);
         let st = &self.st;
         let fits = |h: &isize| {
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return false };
-            let app = st.owner.get(h).map(|o| st.app_name(o)).unwrap_or_default();
-            q.is_empty() || smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
+            q.is_empty() || matcher.score(&w.title).is_some() || st.owner.get(h).is_some_and(|o| matcher.score(&st.app_name(o)).is_some())
         };
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;

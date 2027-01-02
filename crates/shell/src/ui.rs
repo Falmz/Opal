@@ -219,7 +219,19 @@ impl<'a, 'p> Ui<'a, 'p> {
         h
     }
     pub fn card(&self, r: Rect) {
-        self.p.fill(r, 16.0, self.c.card);
+        self.material(r, 16.0, self.c.card);
+    }
+    /// Keep the clear edge on the inside so adjacent controls never overlap.
+    pub fn material(&self, r: Rect, radius: f32, color: Color) {
+        if !self.c.liquid || color.a <= 0.0 || !self.p.sees(r) || r.w.min(r.h) <= 1.0 {
+            return self.p.fill(r, radius, color);
+        }
+        let rim = self.c.rim;
+        let glint = |a| rim.alpha(rim.a * a * (color.a / 0.1).min(1.0));
+        let shine = |amount: f32| color.mix(rim, amount).alpha(color.a + (1.0 - color.a) * glint(amount).a);
+        let top = if color.a < 0.5 { 0.105 } else { 0.16 };
+        self.p.fill_gradient(r, radius, &[(0., shine(top)), (0.46, color), (0.85, color), (1., shine(0.045))], false);
+        self.p.stroke_gradient(r, radius, 1.0, &[(0., glint(0.60)), (0.32, glint(0.11)), (0.72, glint(0.04)), (1., glint(0.37))], true);
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
@@ -250,7 +262,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
         let q = (r.h / 2.0).min(14.0);
-        self.p.fill(r, q, bg);
+        self.material(r, q, bg);
         match glyph {
             Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
             Some(gl) => {
@@ -271,7 +283,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
+        self.material(t, 12.0, if on { self.c.accent } else { self.c.track });
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
@@ -279,9 +291,9 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
-        self.p.fill(r, q, self.c.track);
+        self.material(r, q, self.c.track);
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        self.material(fill, q, self.c.accent);
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }
@@ -307,7 +319,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
-                self.p.fill(cell, 9.5, self.c.raised);
+                self.material(cell, 9.5, self.c.raised);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
             let s = self.spot(cell, label, 9.5, act.clone());

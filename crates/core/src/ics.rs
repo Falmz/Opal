@@ -1,5 +1,20 @@
 //! Reads calendars in iCalendar form and lists what happens between two days.
 use crate::date::{Date, DAY};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// Shared by the subscriptions in one refresh. A rejected subscription
+/// must not consume space reserved for the last known good copy.
+#[derive(Clone, Copy)]
+pub struct Budget {
+    events: usize,
+    text: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self { events: 32_768, text: 16 << 20 }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -84,9 +99,10 @@ impl Zone {
 }
 
 /// The time zones a calendar describes, with the changes of their clocks until `hi`.
-fn zones(text: &str, hi: i64) -> Vec<Zone> {
+fn zones(text: &str, hi: i64, work: &mut usize) -> Option<Vec<Zone>> {
     // UTC needs no description.
     let mut all = vec![Zone { name: "UTC".into(), changes: vec![] }];
+    let mut remaining = 65_536usize;
     for block in text.split("\nBEGIN:VTIMEZONE\n").skip(1) {
         let block = block.split("\nEND:VTIMEZONE").next().unwrap_or("");
         let mut zone = Zone::default();
@@ -100,22 +116,35 @@ fn zones(text: &str, hi: i64) -> Vec<Zone> {
                     "TZOFFSETTO" => to = offset(val),
                     "DTSTART" => start = stamp(val, &|u| u),
                     "RRULE" => rule = val,
-                    "RDATE" => dates.extend(val.split(',').filter_map(|v| stamp(v, &|u| u))),
+                    "RDATE" => {
+                        for (t, _) in val.split(',').filter_map(|v| stamp(v, &|u| u)) {
+                            if dates.len() == remaining {
+                                return None;
+                            }
+                            dates.push(t);
+                        }
+                    }
                     _ => {}
                 }
             }
             let (Some(from), Some(to), Some((start, _))) = (from, to, start) else { continue };
             // The clocks still show the old time when they change.
-            let mut add = |t: i64| zone.changes.push((t - from, from, to));
-            dates.iter().for_each(|d| add(d.0));
-            repeat(rule, start, i64::MIN, hi, &|u| u + from, &mut add);
+            let mut add = |t: i64| {
+                remaining = remaining.checked_sub(1)?;
+                zone.changes.push((t - from, from, to));
+                Some(())
+            };
+            for t in dates {
+                add(t)?;
+            }
+            repeat(rule, start, i64::MIN, hi, &|u| u + from, work, &mut add)?;
         }
         zone.changes.sort();
         if !zone.changes.is_empty() {
             all.push(zone);
         }
     }
-    all
+    Some(all)
 }
 
 /// `20261224T150000Z`, `20261224T150000`, `20261224`. Returns local seconds and "is a whole day".
@@ -162,29 +191,53 @@ fn length(v: &str) -> Option<i64> {
 
 /// Everything touching `from..to` (days, `to` excluded). `to_local` turns UTC seconds into local ones.
 pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -> Vec<Event> {
+    try_events(text, from, to, to_local, &mut Budget::default()).unwrap_or_default()
+}
+
+/// Return no partial calendar on resource exhaustion. The caller can use
+/// its previous snapshot without publishing or caching a truncated result.
+pub fn try_events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64, budget: &mut Budget) -> Option<Vec<Event>> {
+    let mut room = *budget;
+    let mut work = 2_000_000;
     let unfolded = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
     let (lo, hi) = (from.days() * DAY, to.days() * DAY);
     // No two clocks in the world are further apart.
     const APART: i64 = 2 * DAY;
-    let zones = zones(&unfolded, hi + APART);
+    let zones = zones(&unfolded, hi + APART, &mut work)?;
+    let mut by_name = HashMap::new();
+    for zone in &zones {
+        by_name.entry(zone.name.as_str()).or_insert(zone);
+    }
     // A time, whether it is a whole day, and the zone it is written in. Whole days are the same everywhere, and a time in a
     // zone nobody has described is taken as a local one.
     let read = |params: &str, val: &str| {
         let (t, day) = stamp(val, &|u| u)?;
         let name = if val.ends_with('Z') { Some("UTC") } else { tzid(params) };
-        Some((t, day, zones.iter().find(|z| !day && name == Some(z.name.as_str()))))
+        Some((t, day, if day { None } else { name.and_then(|n| by_name.get(n).copied()) }))
     };
     let here = |t: i64, zone: Option<&Zone>| zone.map_or(t, |z| to_local(z.utc(t)));
     let local = |params: &str, val: &str| read(params, val).map(|(t, _, zone)| here(t, zone));
     let mut raws: Vec<Raw> = Vec::new();
     let mut cur: Option<Raw> = None;
-    let mut nested = 0;
+    let mut nested = 0usize;
     for (name, params, val) in unfolded.lines().filter_map(property) {
         match (name.as_str(), val) {
-            ("BEGIN", "VEVENT") => cur = Some(Raw::default()),
-            ("END", "VEVENT") => raws.extend(cur.take()),
+            ("BEGIN", "VEVENT") => {
+                if cur.is_some() {
+                    return None;
+                }
+                cur = Some(Raw::default());
+            }
+            ("END", "VEVENT") => {
+                if nested != 0 || raws.len() == 65_536 {
+                    return None;
+                }
+                let mut item = cur.take()?;
+                item.skip.sort_unstable();
+                raws.push(item);
+            }
             ("BEGIN", _) if cur.is_some() => nested += 1,
-            ("END", _) if cur.is_some() => nested -= 1,
+            ("END", _) if cur.is_some() => nested = nested.checked_sub(1)?,
             _ => {}
         }
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
@@ -202,7 +255,15 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             _ => {}
         }
     }
-    let moved: Vec<(String, i64)> = raws.iter().filter_map(|r| r.recurrence_id.map(|t| (r.uid.clone(), t))).collect();
+    if cur.is_some() {
+        return None;
+    }
+    let mut moved: HashMap<&str, HashSet<i64>> = HashMap::new();
+    for r in &raws {
+        if let Some(t) = r.recurrence_id.filter(|_| !r.uid.is_empty()) {
+            moved.entry(&r.uid).or_default().insert(t);
+        }
+    }
     let mut out = Vec::new();
     for r in &raws {
         let Some((first, all_day, zone)) = r.start else { continue };
@@ -210,51 +271,63 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             continue;
         }
         let start = here(first, zone);
-        let len = (r.end.or(r.length.map(|l| start + l)).unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        let len = r.end.map(|end| end.saturating_sub(start).max(0)).or(r.length).unwrap_or(if all_day { DAY } else { 0 });
+        // DURATION must end within the range of four-digit calendar dates.
+        if start.saturating_add(len) > Date::new(10_000, 1, 1).at(0) {
+            continue;
+        }
+        let exceptions = moved.get(r.uid.as_str()).filter(|_| r.recurrence_id.is_none());
         let mut push = |t: i64| {
             let s = here(t, zone);
-            let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
-            if !gone && s < hi && (s + len > lo || s >= lo) {
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+            let end = s.checked_add(len)?;
+            if s < hi && (end > lo || s >= lo) && r.skip.binary_search(&s).is_err() && !exceptions.is_some_and(|times| times.contains(&s)) {
+                room.events = room.events.checked_sub(1)?;
+                room.text = room.text.checked_sub(r.title.len() + r.place.len())?;
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end, all_day });
             }
+            Some(())
         };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
-            push(first);
+            push(first)?;
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut push);
+            repeat(&r.rule, first, lo.saturating_sub(len).saturating_sub(APART), hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut work, &mut push)?;
         }
     }
     out.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
-    out
+    *budget = room;
+    Some(out)
 }
 
 /// The times are by the clocks the rule goes by, and `to_local` turns UTC seconds into those.
-fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, push: &mut dyn FnMut(i64)) {
+fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, work: &mut usize, push: &mut dyn FnMut(i64) -> Option<()>) -> Option<()> {
     let get = |k: &str| rule.split(';').find_map(|p| p.split_once('=').filter(|x| x.0 == k).map(|x| x.1));
     let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(1);
     let mut left = get("COUNT").and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
     let until = get("UNTIL").and_then(|v| stamp(v, to_local)).map(|(t, day)| if day { t + DAY - 1 } else { t }).unwrap_or(i64::MAX);
     let (d0, tod) = (Date::of(start), start.rem_euclid(DAY));
     let names = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-    let by: Vec<(i64, usize)> = get("BYDAY")
+    let by: BTreeSet<(i64, usize)> = get("BYDAY")
         .map(|v| {
             v.split(',')
                 .filter_map(|x| {
                     let (n, d) = x.split_at_checked(x.len().checked_sub(2)?)?;
-                    Some((n.parse().unwrap_or(0), names.iter().position(|m| *m == d)?))
+                    let n = if n.is_empty() { 0 } else { n.parse::<i64>().ok()? };
+                    if !(-53..=53).contains(&n) {
+                        return None;
+                    }
+                    Some((n, names.iter().position(|m| *m == d)?))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let numbers = |k: &str| -> Vec<i64> { get(k).map(|v| v.split(',').filter_map(|n| n.parse().ok()).collect()).unwrap_or_default() };
-    let (places, mut dates, mut months) = (numbers("BYSETPOS"), numbers("BYMONTHDAY"), numbers("BYMONTH"));
+    let weekdays: BTreeSet<_> = by.iter().map(|b| b.1).collect();
+    let numbers = |k: &str, max: i64| -> BTreeSet<i64> { get(k).into_iter().flat_map(|v| v.split(',')).filter_map(|n| n.parse().ok()).filter(|n| (-max..=max).contains(n)).collect() };
+    let (places, mut dates, mut months) = (numbers("BYSETPOS", 366), numbers("BYMONTHDAY", 31), numbers("BYMONTH", 12));
     if by.is_empty() && dates.is_empty() {
-        dates.push(d0.d as i64);
+        dates.insert(d0.d as i64);
     }
-    months.retain(|m| (1..=12).contains(m));
-    months.sort();
-    months.dedup();
+    months.retain(|&m| m > 0);
     let freq = get("FREQ").unwrap_or("");
     // The days of these months that fit, each once and in order, before COUNT and UNTIL are applied.
     let fitting = |months: &[Date]| -> Vec<Date> {
@@ -263,73 +336,88 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
             let w = (first.weekday() + day as usize) % 7;
             let nth = day / 7 + 1;
             let from_end = -((len - 1 - day) / 7 + 1);
-            (by.is_empty() || by.iter().any(|&(n, weekday)| w == weekday && (n == 0 || n == nth || n == from_end))) && (dates.is_empty() || dates.contains(&(day + 1)) || dates.contains(&(day - len)))
+            (by.is_empty() || [0, nth, from_end].iter().any(|&n| by.contains(&(n, w)))) && (dates.is_empty() || dates.contains(&(day + 1)) || dates.contains(&(day - len)))
         };
         let days: Vec<Date> = months.iter().flat_map(|first| (0..first.month_len() as i64).filter(|&day| fits(first, day)).map(|day| first.add(day))).collect();
         // "The second Tuesday" is `BYDAY=TU;BYSETPOS=2` in some programs, "the last working day" in all of them.
         let n = days.len() as i64;
         days.into_iter().zip(1..).filter(|(_, i)| places.is_empty() || places.contains(i) || places.contains(&(i - n - 1))).map(|d| d.0).collect()
     };
-    let mut emit = |d: Date| -> bool {
-        let t = d.days() * DAY + tod;
-        if t < start {
-            return true;
-        }
-        if t > until || t >= hi || left <= 0 {
-            return false;
-        }
-        left -= 1;
-        if t >= lo {
-            push(t);
-        }
-        true
+    // Work in calendar periods. Bounding the index before multiplying
+    // also handles an INTERVAL as large as i64::MAX without wrapping.
+    let period = |d: Date| match freq {
+        "DAILY" => d.days(),
+        "WEEKLY" => (d.days() + 3).div_euclid(7),
+        "MONTHLY" => i64::from(d.y) * 12 + i64::from(d.m),
+        "YEARLY" => i64::from(d.y),
+        _ => 0,
     };
-    // Bounded: 200 years of daily events.
-    for i in 0..73_000i64 {
+    let last = until.min(hi.saturating_sub(1)).min(Date::new(10_000, 1, 1).at(0) - 1);
+    if last < start || last < lo || left <= 0 {
+        return Some(());
+    }
+    let index = |t| (period(Date::of(t)) - period(d0)) / step;
+    // COUNT includes occurrences before the visible range, even when
+    // exceptions hide them. Only skip whole periods for uncounted rules.
+    let first = if left == i64::MAX { index(lo.max(start)) } else { 0 };
+    let cost = match freq {
+        "YEARLY" if !months.is_empty() => 31 * months.len(),
+        "MONTHLY" => 31,
+        "WEEKLY" => weekdays.len().max(1),
+        _ => 1,
+    };
+    for i in first..=index(last) {
+        *work = work.checked_sub(cost)?;
         let k = i * step;
-        let go = match freq {
-            // A daily rule with weekdays keeps to them: "every weekday" is `FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR` in some programs.
-            "DAILY" => {
-                let d = d0.add(k);
-                if by.is_empty() || by.iter().any(|b| b.1 == d.weekday()) {
-                    emit(d)
-                } else {
-                    d.days() * DAY < hi
+        let mut emit = |d: Date| -> Option<()> {
+            let t = d.days() * DAY + tod;
+            if t >= start && t <= last && left > 0 {
+                left -= 1;
+                if t >= lo {
+                    push(t)?;
                 }
             }
-            "WEEKLY" if by.is_empty() => emit(d0.add(7 * k)),
+            Some(())
+        };
+        match freq {
+            "DAILY" => {
+                let d = d0.add(k);
+                if weekdays.is_empty() || weekdays.contains(&d.weekday()) {
+                    emit(d)?;
+                }
+            }
+            "WEEKLY" if weekdays.is_empty() => emit(d0.add(7 * k))?,
             "WEEKLY" => {
                 let mon = d0.week_start(true).add(7 * k);
-                let mut days: Vec<usize> = by.iter().map(|b| b.1).collect();
-                days.sort();
-                days.into_iter().all(|w| emit(mon.add(w as i64)))
+                for &w in &weekdays {
+                    emit(mon.add(w as i64))?;
+                }
             }
             "MONTHLY" => {
                 let first = Date { d: 1, ..d0 }.add_months(k as i32);
-                first.days() * DAY < hi && fitting(&[first]).into_iter().all(&mut emit)
+                for d in fitting(&[first]) {
+                    emit(d)?;
+                }
             }
-            // "The fourth Thursday of November". Time zones say in the same way when their clocks change.
             "YEARLY" if !months.is_empty() => {
                 let firsts: Vec<Date> = months.iter().map(|&m| Date { y: d0.y + k as i32, m: m as u8, d: 1 }).collect();
-                firsts[0].days() * DAY < hi && fitting(&firsts).into_iter().all(&mut emit)
+                for d in fitting(&firsts) {
+                    emit(d)?;
+                }
             }
             "YEARLY" => {
                 let d = Date { y: d0.y + k as i32, ..d0 };
                 if d.d <= d.month_len() {
-                    emit(d)
-                } else {
-                    true
+                    emit(d)?;
                 }
             }
-            _ => {
-                emit(d0);
-                false
-            }
-        };
-        if !go {
+            _ => emit(d0)?,
+        }
+        if left <= 0 {
             break;
         }
     }
+    Some(())
 }
 
 #[cfg(test)]
@@ -371,7 +459,7 @@ mod tests {
     }
     #[test]
     fn clocks_that_change() {
-        let zones = zones(&format!("\n{NEW_YORK}\n"), Date::new(2030, 1, 1).at(0));
+        let zones = zones(&format!("\n{NEW_YORK}\n"), Date::new(2030, 1, 1).at(0), &mut 2_000_000).unwrap();
         let ny = &zones[1];
         let utc = |m, d, minutes| crate::date::clock(crate::date::minutes(ny.utc(Date::new(2007, m, d).at(minutes))), true);
         // Both examples are from RFC 5545, 3.3.5.
@@ -474,6 +562,62 @@ mod tests {
         for bad in ["P1M", "PT", "P", "-PT1H", "PT1H5", "PTXH"] {
             assert_eq!(len(&format!("DTSTART:20261222T090000\r\nDURATION:{bad}")), [0], "{bad}");
         }
+    }
+    #[test]
+    fn old_series_jump_to_the_window_without_losing_interval_or_count() {
+        let start = Date::new(1601, 1, 1);
+        let from = Date::new(2026, 12, 21);
+        let mut work = 3;
+        let mut hits = vec![];
+        repeat("FREQ=DAILY", start.at(0), from.at(0), from.add(3).at(0), &|u| u, &mut work, &mut |t| {
+            hits.push(t);
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(hits, [from.at(0), from.add(1).at(0), from.add(2).at(0)]);
+        assert_eq!(work, 0);
+        let query = |rule: &str| list(&format!("BEGIN:VEVENT\nDTSTART:20261207\nRRULE:{rule}\nEND:VEVENT"), from, 14);
+        assert!(query("FREQ=WEEKLY;COUNT=2").is_empty());
+        assert_eq!(query("FREQ=WEEKLY;BYDAY=MO,MO,WE;COUNT=5").len(), 1);
+        assert_eq!(query("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,MO,WE").len(), 2);
+        assert_eq!(query("FREQ=DAILY;INTERVAL=3")[0].1, "2026-12-22 0:00");
+    }
+
+    #[test]
+    fn extreme_intervals_and_durations_never_wrap() {
+        let from = Date::new(2026, 12, 24);
+        for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+            let rule = format!("BEGIN:VEVENT\nDTSTART:20261224\nRRULE:FREQ={freq};INTERVAL={}\nEND:VEVENT", i64::MAX);
+            assert_eq!(list(&rule, from, 400).len(), 1);
+        }
+        let huge = format!("BEGIN:VEVENT\nDTSTART:20261224\nDURATION:PT{}S\nEND:VEVENT", i64::MAX);
+        assert!(list(&huge, from, 1).is_empty());
+        let explicit = huge.replace("DURATION:", "DTEND:20261225\nDURATION:");
+        assert_eq!(list(&explicit, from, 1).len(), 1);
+    }
+
+    #[test]
+    fn exhausted_budget_rejects_whole_series_and_allows_fallback() {
+        let from = Date::new(2026, 12, 24);
+        let body = "BEGIN:VEVENT\nDTSTART:20261224\nSUMMARY:abcd\nLOCATION:é\nRRULE:FREQ=DAILY;COUNT=3\nEND:VEVENT";
+        let parse = |s: &str, room: &mut Budget| try_events(s, from, from.add(10), &|u| u, room);
+        for (events, text) in [(2, 18), (3, 17)] {
+            let mut room = Budget { events, text };
+            assert!(parse(body, &mut room).is_none());
+            assert_eq!((room.events, room.text), (events, text));
+            assert_eq!(parse(&body.replace("COUNT=3", "COUNT=2"), &mut room).unwrap().len(), 2);
+            assert_eq!((room.events, room.text), (events - 2, text - 12));
+        }
+    }
+
+    #[test]
+    fn impossible_rules_and_zone_changes_have_finite_budgets() {
+        let from = Date::new(2026, 1, 1);
+        let mut work = 31;
+        let result = repeat("FREQ=MONTHLY;BYMONTHDAY=0", from.at(0), from.at(0), from.add(100).at(0), &|u| u, &mut work, &mut |_| panic!("no matches"));
+        assert!(result.is_none());
+        let zone = "\nBEGIN:VTIMEZONE\nTZID:X\nBEGIN:STANDARD\nTZOFFSETFROM:+0000\nTZOFFSETTO:+0100\nDTSTART:16010101T000000\nRRULE:FREQ=DAILY\nEND:STANDARD\nEND:VTIMEZONE";
+        assert!(zones(zone, from.at(0), &mut 100_000).is_none());
     }
     #[test]
     fn garbage_is_harmless() {

@@ -3,6 +3,34 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Opal: what they will notice, in plain words.
 
+## 0.7.23
+
+### Русский
+
+**В Opal появилась тема Liquid Glass. Записи экрана теперь можно обрезать с точностью до кадра.**
+
+- Включите Liquid Glass в разделе «Настройки → Оформление». Выберите фон «Обои», чтобы настроить преломление у краёв стекла. При выборе «Размытие» в Windows 11 ползунок регулирует подсветку краёв. Текущее оформление сохранится, пока вы сами не включите тему.
+- При записи экрана теперь видны отдельные кольца для быстрых щелчков между кадрами. Исправлена синхронизация звука и видео после паузы.
+- В редакторе видео можно ввести время или сдвинуть границу на один кадр. При сохранении копии виден прогресс. Сохранение можно отменить или повторить, сохранив выбранные границы.
+- Opal Typing строже проверяет, какому окну принадлежит поле ввода, и прекращает исправление при смене фокуса.
+- Улучшена защита настроек и снимков от потери при сбое записи. Перед установкой обновления Opal повторно проверяет загруженный файл.
+- Ограничена память для кэша значков и предпросмотра. В локальном кэше Claude Code сохраняются только проценты расхода и время сброса лимитов.
+
+Обновитесь через **Настройки → О программе** или [скачайте Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.23/Opal.exe).
+
+### English
+
+**Opal now has an optional Liquid Glass theme and frame-by-frame trimming for screen recordings.**
+
+- Turn on Liquid Glass in Settings → Appearance. Choose Wallpaper to adjust refraction along the edges. With Live on Windows 11, the slider controls edge lighting. Your current look stays in place until you enable the theme.
+- Rapid clicks between recorded frames now get separate rings. Audio and video stay in sync more reliably after a pause.
+- Type a time or move either trim point by one frame. Track progress while saving a copy, cancel the save or retry without losing your selection.
+- Opal Typing checks which window owns the input field and stops a correction if focus moves.
+- Settings and screenshots have better protection against interrupted saves. Opal rechecks the downloaded update before installing it.
+- Icon and preview caches now have memory limits. The local Claude Code cache stores only usage percentages and reset times.
+
+Update in **Settings → About** or [download Opal.exe](https://github.com/Falmz/Opal/releases/download/v0.7.23/Opal.exe).
+
 ## 0.7.22
 
 ### Русский

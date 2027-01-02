@@ -123,7 +123,7 @@ impl List<'_, '_, '_> {
             return None;
         }
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
+        self.ui.material(r, ROW_RADIUS, c.card);
         let q = r.inset(ROW_PAD, 0.0);
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -281,12 +281,24 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Look => {
             l.section(tr("Glass"));
+            l.toggle("Liquid Glass", tr("Layered glass with soft reflections and luminous edges"), cfg.look.liquid_glass, |c| c.look.liquid_glass ^= true);
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            if cfg.look.liquid_glass && st.look.transparency && cfg.look.glass != Glass::Solid {
+                let (title, hint) = if cfg.look.glass == Glass::Wallpaper || !smooth_platform::util::win11() {
+                    (tr("Refraction"), tr("Bend the background near the edges"))
+                } else {
+                    (tr("Edge lighting"), tr("Boost light and colour at the edges of live glass"))
+                };
+                if let Some(q) = l.row(&format!("{title} · {}%", cfg.look.refraction), hint, 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, f32::from(cfg.look.refraction) / 100., None, title, Slide::Refraction);
+                }
+            }
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
@@ -509,6 +521,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Ai => {
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
+                Some(_) if !cfg.ai.t3 => l.toggle("T3 Code", "", false, |c| c.ai.t3 = true),
                 Some(n) => {
                     let sub = format!(
                         "{} {}",
@@ -699,4 +712,62 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+#[test]
+fn liquid_glass_switch_round_trips_the_profile_and_rendered_controls() -> windows::core::Result<()> {
+    use smooth_compose::Gfx;
+    use windows::Win32::System::WinRT::*;
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _apt = Apartment;
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let gfx = Gfx::new()?;
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: Lang::En, accent: None };
+    let mut st = State::new(Config::default(), look);
+    let original = st.cfg.clone();
+    let ctx = Ctx { apps: 10, monitor: 1, w: 1920., h: 1080. };
+    let draw = |st: &State| -> windows::core::Result<_> {
+        let mut action = None;
+        let pixels = gfx.offscreen(620, 550, 1., |p| {
+            let mut ui = Ui::new(p, st, ctx);
+            body(&mut ui, Page::Look);
+            let switch = ui.out.spots.iter().find(|s| s.label == "Liquid Glass").unwrap();
+            assert_eq!(switch.role, Role::Toggle(st.cfg.look.liquid_glass));
+            let slider = ui.out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Refraction)));
+            assert_eq!(slider.is_some(), st.pal.liquid && st.look.transparency && st.cfg.look.glass != Glass::Solid);
+            if let Some(slider) = slider {
+                assert_eq!(slider.role, Role::Slider);
+                assert_eq!(slider.value, f32::from(st.cfg.look.refraction) / 100.);
+            }
+            let Act::Set(change) = &switch.act else { panic!("missing settings action") };
+            action = Some(change.clone());
+        })?;
+        Ok((pixels, action.unwrap()))
+    };
+    st.pal = st.cfg.look.palette(true, st.accent, None, None);
+    let (before, enable) = draw(&st)?;
+    enable(&mut st.cfg);
+    st.pal = st.cfg.look.palette(true, st.accent, None, None);
+    assert!(st.pal.liquid);
+    let (after, disable) = draw(&st)?;
+    assert!(before != after);
+    st.cfg.look.glass = Glass::Solid;
+    draw(&st)?;
+    st.cfg.look.glass = original.look.glass;
+    st.look.transparency = false;
+    draw(&st)?;
+    st.look.transparency = true;
+    disable(&mut st.cfg);
+    st.pal = st.cfg.look.palette(true, st.accent, None, None);
+    assert_eq!(st.cfg, original);
+    assert!(draw(&st)?.0 == before);
+    Ok(())
 }

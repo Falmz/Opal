@@ -103,7 +103,8 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
 }
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
-    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
+    static MODERN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MODERN.get_or_init(|| reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000))
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -319,9 +320,39 @@ pub fn earn_foreground() {
     }
 }
 
+// The guard must stay on the initializing thread. S_FALSE is a successful
+// nested initialization and needs its own matching CoUninitialize.
+struct Apartment(std::marker::PhantomData<*mut ()>);
+
+impl Apartment {
+    fn enter(mode: COINIT) -> Result<Self> {
+        unsafe { CoInitializeEx(None, mode).ok()? };
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+pub fn mta() -> Result<impl Drop> {
+    Apartment::enter(COINIT_MULTITHREADED)
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
-    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    worker(name, COINIT_MULTITHREADED, f);
+}
+
+pub fn dialog_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    worker(name, COINIT_APARTMENTTHREADED, f);
+}
+
+fn worker(name: &str, mode: COINIT, f: impl FnOnce() + Send + 'static) {
+    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || {
+        // Jobs such as recovery and file I/O can still run without COM.
+        let _apartment = Apartment::enter(mode);
         f();
     });
     if let Err(e) = r {
@@ -431,6 +462,39 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nested_and_failed_com_initialization_leave_the_callers_apartment_intact() {
+        use super::*;
+        std::thread::spawn(|| {
+            let outer = mta().unwrap();
+            drop(mta().unwrap());
+            assert!(Apartment::enter(COINIT_APARTMENTTHREADED).is_err());
+            assert!(Apartment::enter(COINIT_APARTMENTTHREADED).is_err());
+            drop(outer);
+            let sta = Apartment::enter(COINIT_APARTMENTTHREADED).unwrap();
+            assert!(mta().is_err());
+            drop(sta);
+            drop(mta().unwrap());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn worker_apartment_is_released_on_unwind() {
+        use super::*;
+        std::thread::spawn(|| {
+            let result = std::panic::catch_unwind(|| {
+                let _apartment = mta().unwrap();
+                panic!("worker interrupted");
+            });
+            assert!(result.is_err());
+            drop(Apartment::enter(COINIT_APARTMENTTHREADED).unwrap());
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn monitor_profiles_follow_interfaces_across_display_renumbering() {
         use super::monitor_key;

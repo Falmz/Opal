@@ -20,17 +20,32 @@ pub fn fold(c: char) -> char {
 
 /// Higher is better; `None` when `query` does not match. Every query word must match somewhere.
 pub fn score(query: &str, name: &str) -> Option<i32> {
-    let name: Vec<char> = name.chars().collect();
-    let low: Vec<char> = name.iter().map(|&c| fold(c)).collect();
-    let start = |i: usize| i == 0 || !low[i - 1].is_alphanumeric() || (name[i].is_uppercase() && name[i - 1].is_lowercase()) || (low[i].is_ascii_digit() && !low[i - 1].is_ascii_digit());
-    let mut total = 0;
-    let mut any = false;
-    for word in query.split_whitespace() {
-        any = true;
-        let q: Vec<char> = word.chars().map(fold).collect();
-        total += word_score(&q, &low, &start)?;
+    Query::new(query).score(name)
+}
+
+/// Fold once per edit, then match the same words against every candidate.
+pub struct Query {
+    words: Vec<char>,
+}
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let words = query.chars().map(|c| if c.is_whitespace() { ' ' } else { fold(c) }).collect();
+        Self { words }
     }
-    any.then_some(total - (low.len() as i32) / 4)
+
+    pub fn score(&self, name: &str) -> Option<i32> {
+        let name: Vec<char> = name.chars().collect();
+        let low: Vec<char> = name.iter().map(|&c| fold(c)).collect();
+        let start = |i: usize| i == 0 || !low[i - 1].is_alphanumeric() || (name[i].is_uppercase() && name[i - 1].is_lowercase()) || (low[i].is_ascii_digit() && !low[i - 1].is_ascii_digit());
+        let mut total = 0i32;
+        let mut any = false;
+        for word in self.words.split(|&c| c == ' ').filter(|w| !w.is_empty()) {
+            any = true;
+            total = total.saturating_add(word_score(word, &low, &start)?);
+        }
+        any.then_some(total.saturating_sub((low.len() as i32) / 4))
+    }
 }
 
 fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<i32> {
@@ -38,18 +53,16 @@ fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option
     if n > low.len() {
         return None;
     }
+    if low.starts_with(q) {
+        return Some((if n == low.len() { 1000 } else { 800 }) + n as i32 * 4);
+    }
     let mut best: Option<i32> = None;
-    for i in 0..=low.len() - n {
+    for i in 1..=low.len() - n {
         if low[i..i + n] == *q {
-            let s = if i == 0 && n == low.len() {
-                1000
-            } else if i == 0 {
-                800
-            } else if start(i) {
-                600
-            } else {
-                300 - i.min(40) as i32
-            };
+            if start(i) {
+                return Some(600 + n as i32 * 4);
+            }
+            let s = 300 - i.min(40) as i32;
             best = best.max(Some(s + n as i32 * 4));
         }
     }
@@ -57,8 +70,8 @@ fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option
         return best;
     }
     // Initials: "vsc" finds Visual Studio Code.
-    let initials: Vec<char> = (0..low.len()).filter(|&i| low[i].is_alphanumeric() && start(i)).map(|i| low[i]).collect();
-    if n >= 2 && initials.starts_with(q) {
+    let initials = (0..low.len()).filter(|&i| low[i].is_alphanumeric() && start(i)).map(|i| low[i]);
+    if n >= 2 && initials.take(n).eq(q.iter().copied()) {
         return Some(500 + n as i32 * 4);
     }
     // Letters in order, starting at a word, without big holes.
@@ -72,9 +85,12 @@ fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option
             for &c in &q[1..] {
                 let next = low[at + 1..].iter().position(|&x| x == c)?;
                 gaps += next as i32;
+                if gaps > n as i32 {
+                    return None;
+                }
                 at += next + 1;
             }
-            (gaps <= n as i32).then_some(200 - gaps * 15)
+            Some(200 - gaps * 15)
         })
         .max()
 }
@@ -125,6 +141,18 @@ mod tests {
     fn best<'a>(q: &str, names: &[&'a str]) -> Option<&'a str> {
         names.iter().filter_map(|n| score(q, n).map(|s| (s, *n))).max_by_key(|x| x.0).map(|x| x.1)
     }
+    #[test]
+    fn prepared_queries_reuse_words_and_preserve_rank_boundaries() {
+        let q = Query::new("\tЁЖ\u{a0} ŁÓDŹ \n");
+        assert_eq!(q.score("Еж Łódź"), Some(808 + 616 - 1));
+        assert_eq!(q.score("Еж"), None);
+        assert_eq!(q.score("Łódź Еж"), Some(816 + 608 - 1));
+        assert_eq!(Query::new("x").score("x"), Some(1004));
+        assert_eq!(Query::new("abc").score("Zabc Abc"), Some(610));
+        assert_eq!(Query::new("vsc").score("Visual Studio Code"), Some(508));
+        assert_eq!(Query::new(" \t ").score("empty"), None);
+    }
+
     #[test]
     fn ranks() {
         let apps = ["Visual Studio Code", "Discord", "Disk Cleanup", "Microsoft Edge", "Settings", "Źródło", "Paint 3D", "Notepad++", "Steam"];

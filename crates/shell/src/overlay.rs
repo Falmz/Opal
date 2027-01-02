@@ -170,6 +170,7 @@ pub struct Overlay {
     /// What is being dragged out of the stash.
     held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
+    region_scratch: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
@@ -231,6 +232,7 @@ impl Overlay {
             shot_flight: None,
             held: None,
             region: vec![],
+            region_scratch: vec![],
             side: Side::Here,
             alone: false,
             unseen: false,
@@ -267,7 +269,8 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        let style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        self.style = if st.pal.liquid { style.with_refraction(&self.gfx, st.cfg.look.refraction) } else { style };
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -518,8 +521,7 @@ impl Overlay {
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand.
     fn pictures(&mut self, motion: Motion) {
-        let list = self.wanted_pictures();
-        if list.is_empty() {
+        if [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().all(|s| s.page.out.thumbs.is_empty()) {
             self.thumbs.clear();
             self.thumbs_at = None;
         } else {
@@ -534,14 +536,15 @@ impl Overlay {
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
-        let mut v: Vec<_> = vec![];
+        let mut v = std::mem::take(&mut self.region_scratch);
+        v.clear();
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
             let y = if st.bar_for(self.m.id).edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
-        let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
+        let resting = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
         for r in resting {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
@@ -550,10 +553,10 @@ impl Overlay {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
-        if v != self.region {
-            win::region(self.input, &v);
-            self.region = v;
+        if v != self.region && win::region(self.input, &v) {
+            std::mem::swap(&mut self.region, &mut v);
         }
+        self.region_scratch = v;
     }
 
     /// The part between the middle of an island and the edge of the screen. It belongs to the island

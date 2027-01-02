@@ -3,7 +3,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Bar, Config, Island, Size};
-use smooth_core::date::Date;
+use smooth_core::date::{Date, DAY};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
@@ -170,6 +170,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Refraction,
     PanelTransparency,
     IconTransparency,
     Channel(usize),
@@ -472,7 +473,7 @@ pub struct State {
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
-    pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
+    pub icons: RefCell<crate::icons::Cache>,
     /// Only the taskbar uses these variants. A grey desktop has an explicit None.
     pub icon_accents: HashMap<isize, Option<Color>>,
     /// Overrides for monitors with a readable Wallpaper Engine project preview.
@@ -489,7 +490,7 @@ pub struct State {
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub battery_hub: crate::battery::Snapshot,
-    pub battery_busy: bool,
+    pub battery_monitor: crate::battery::Monitor,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -592,7 +593,7 @@ impl State {
             net: Default::default(),
             battery: None,
             battery_hub: Default::default(),
-            battery_busy: false,
+            battery_monitor: Default::default(),
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -721,11 +722,18 @@ impl State {
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
+        if key.is_empty() || key.len() > 128 * 1024 || key.contains('\0') {
+            return None;
+        }
         let icons = self.icons.borrow();
         match icons.get(key) {
             Some(i) => i.clone(),
+            None if key.starts_with("tray:") => None,
             None => {
-                self.wanted.borrow_mut().insert(key.to_string());
+                let mut wanted = self.wanted.borrow_mut();
+                if !wanted.contains(key) {
+                    wanted.insert(key.to_string());
+                }
                 None
             }
         }
@@ -852,17 +860,47 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
+    /// Count all the calendar dots in one pass. Each event adds one at
+    /// its first day and subtracts it just after its last occupied day.
+    pub fn agenda_counts<const N: usize>(&self, first: Date) -> [usize; N] {
+        let base = first.days();
+        let mut changes = [0isize; N];
+        let index = |t: i64| t.div_euclid(DAY) - base;
+        for e in &self.events {
+            let start = index(e.start).max(0);
+            let end = index(e.end.saturating_sub(1).max(e.start)) + 1;
+            if start < end && start < N as i64 {
+                changes[start as usize] += 1;
+                if end < N as i64 {
+                    changes[end as usize] -= 1;
+                }
+            }
+        }
+        let mut count = 0;
+        let mut days = changes.map(|delta| {
+            count += delta;
+            count as usize
+        });
+        for e in &self.own {
+            let day = index(e.start);
+            if (0..N as i64).contains(&day) {
+                days[day as usize] += 1;
+            }
+        }
+        days
+    }
+
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, &str, &str, Option<usize>)> {
         let (a, b) = (day.at(0), day.add(1).at(0));
         let mut v: Vec<_> = self
             .events
             .iter()
-            .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
+            .filter(|e| e.start < b && e.end.max(e.start.saturating_add(1)) > a)
+            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.as_str(), e.place.as_str(), None))
             .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.as_str(), "", Some(i))));
+        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(b.2)));
         v
     }
     pub fn unread(&self) -> usize {
@@ -950,6 +988,25 @@ mod tests {
         assert!(st.local_tasks.is_empty());
         assert_eq!(st.size_for(2), Size::Normal);
     }
+    #[test]
+    fn calendar_dots_match_the_agenda_across_month_boundaries() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: smooth_core::config::Lang::En, accent: None });
+        let first = Date::new(2026, 12, 21);
+        for day in -5..47 {
+            let start = first.add(day).at(0);
+            for length in [-1, 0, 1, DAY, DAY + 1, 5 * DAY, 90 * DAY] {
+                st.events.push(Event { start, end: start + length, all_day: length == DAY, title: "event".into(), place: "place".into() });
+            }
+            st.own.push(OwnEvent { start, title: "personal".into() });
+        }
+        let dots = st.agenda_counts::<42>(first);
+        for (i, n) in dots.into_iter().enumerate() {
+            let day = first.add(i as i64);
+            assert_eq!(n, st.agenda(day).len());
+            assert_eq!(st.agenda_counts::<1>(day), [n]);
+        }
+    }
+
     #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });

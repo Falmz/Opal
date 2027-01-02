@@ -189,6 +189,10 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
+    /// Independent of the day/night palette and the source of the backdrop.
+    pub liquid_glass: bool,
+    /// Strength of the refracted edge as a percentage.
+    pub refraction: u8,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
@@ -372,6 +376,16 @@ impl Default for General {
     }
 }
 impl Look {
+    /// Radius on the downsampled wallpaper. Leave enough detail for the
+    /// curved edge to pick up local colours without exposing sharp text.
+    pub fn wallpaper_blur(&self) -> usize {
+        if self.liquid_glass {
+            3
+        } else {
+            9
+        }
+    }
+
     /// A valid greyscale preview is distinct from an unavailable Wallpaper Engine project.
     pub fn palette(&self, dark: bool, desktop: Color, engine: Option<Option<Color>>, windows: Option<u32>) -> Palette {
         let mut palette = if self.wallpaper_engine {
@@ -384,6 +398,9 @@ impl Look {
             };
             Palette::new(dark, accent.unwrap_or(desktop), self.tint)
         };
+        if self.liquid_glass {
+            palette.liquid_glass();
+        }
         for key in Palette::KEYS {
             if let Some(color) = self.colors.get(key).and_then(|value| Color::parse_rgba(value)) {
                 palette.set(key, color);
@@ -398,6 +415,8 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
+            liquid_glass: false,
+            refraction: 70,
             tint: 0.62,
             accent: String::new(),
             wallpaper_engine: false,
@@ -514,17 +533,29 @@ impl Config {
     pub const FILE: &'static str = "config-batteryhub.toml";
 
     pub fn for_shell(dir: &Path) -> Config {
+        Self::try_for_shell(dir).unwrap_or_else(|_| Self::recovery())
+    }
+
+    pub(crate) fn recovery() -> Config {
+        // Do not silently enable history or automatic installation when
+        // the user's settings could not be read.
+        let mut cfg = Self::default();
+        cfg.feeds.clipboard = false;
+        cfg.general.auto_install = false;
+        cfg
+    }
+
+    pub(crate) fn try_for_shell(dir: &Path) -> std::io::Result<Config> {
         let path = dir.join(Self::FILE);
-        if path.exists() {
-            return Self::load(&path);
+        if path.try_exists()? {
+            return Ok(Self::try_load(&path)?.unwrap_or_else(Self::recovery));
         }
         // Read the existing profile without ever writing to it, even if its TOML is broken.
-        let Some(original) = crate::store::read(&dir.join("config.toml")) else { return Self::default() };
-        Self::from_original(&original)
+        Ok(crate::store::import(&dir.join("config.toml"), Self::from_original)?.unwrap_or_default())
     }
 
     fn from_original(text: &str) -> Config {
-        let mut c = Self::parse(text);
+        let Some(mut c) = Self::parse_profile(text) else { return Self::recovery() };
         let order = &mut c.bar.order;
         if !order.contains(&Island::BatteryHub) {
             let at = order.iter().position(|i| matches!(i, Island::Status | Island::Tray)).unwrap_or(0);
@@ -536,6 +567,9 @@ impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
         let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
+        Self::from_table(t)
+    }
+    fn from_table(t: toml::Table) -> Config {
         fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
@@ -566,6 +600,15 @@ impl Config {
             ai: section(&t, "ai"),
             typing: section(&t, "typing"),
         };
+        // A missing switch is normal in older profiles. A malformed one
+        // must not implicitly opt the user back in.
+        let invalid_switch = |section: &str, key: &str| t.get(section).is_some_and(|s| !s.is_table() || s.get(key).is_some_and(|v| !v.is_bool()));
+        if invalid_switch("feeds", "clipboard") {
+            c.feeds.clipboard = false;
+        }
+        if invalid_switch("general", "updates") || invalid_switch("general", "auto_install") {
+            c.general.auto_install = false;
+        }
         c.typing.normalize_lists();
         c.repair();
         c
@@ -577,6 +620,7 @@ impl Config {
             profile.bar.start_pins = None;
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.refraction = self.look.refraction.min(100);
         self.look.colors.retain(|key, value| Palette::KEYS.contains(&key.as_str()) && Color::parse_rgba(value).is_some());
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -588,15 +632,18 @@ impl Config {
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
-        let Some(t) = crate::store::read(path) else { return Config::default() };
-        if t.parse::<toml::Table>().is_err() {
-            // A slip made by hand would otherwise be lost for good with the next change.
-            let _ = std::fs::copy(path, path.with_extension("broken.toml"));
-        }
-        Config::parse(&t)
+        Self::try_load(path).ok().flatten().unwrap_or_default()
+    }
+    fn try_load(path: &Path) -> std::io::Result<Option<Config>> {
+        crate::store::parse_file(path, "broken.toml", Self::parse_profile)
+    }
+    fn parse_profile(text: &str) -> Option<Config> {
+        let table = text.parse::<toml::Table>().ok()?;
+        (!table.is_empty()).then(|| Self::from_table(table))
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::store::check_size(text.len() as u64)?;
         crate::store::write_atomic(path, text.as_bytes())
     }
 }
@@ -783,6 +830,38 @@ mod tests {
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
+    #[test]
+    fn refraction_has_a_safe_default_and_zero_survives_toggling() {
+        let parse = |v: &str| Config::parse(&format!("[look]\nliquid_glass = true\nrefraction = {v}"));
+        assert_eq!(Config::default().look.refraction, 70);
+        assert_eq!(parse("230").look.refraction, 100);
+        assert_eq!(parse("-12").look.refraction, 70);
+        let mut c = parse("0");
+        c.look.liquid_glass = false;
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved.look.refraction, 0);
+    }
+
+    #[test]
+    fn liquid_glass_is_opt_in_and_keeps_background_and_custom_colours() {
+        let mut c = Config::parse("[look]\nglass = \"wallpaper\"\ntint = 0.7\nwallpaper_engine = true\n");
+        let palette = |c: &Config, dark| c.look.palette(dark, rgb(0x7799ee), Some(Some(rgb(0x44ccbb))), None);
+        let original = palette(&c, true);
+        assert!(!original.liquid);
+        c.look.liquid_glass = true;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert_eq!(c.look.glass, Glass::Wallpaper);
+        assert_eq!(palette(&c, true).accent, original.accent);
+        assert!(palette(&c, true).liquid && palette(&c, false).liquid);
+        c.look.liquid_glass = false;
+        assert_eq!(palette(&c, true), original);
+        c.look.liquid_glass = true;
+        for key in ["rim", "tint_top", "card", "text"] {
+            c.look.colors.insert(key.into(), "#568ABC90".into());
+            assert_eq!(palette(&c, false).get(key), Color::parse_rgba("#568ABC90"));
+        }
+    }
+
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");

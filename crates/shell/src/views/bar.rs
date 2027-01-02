@@ -810,7 +810,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(SHOT_GAP);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
-                match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
+                match crate::icons::clip_key(item, crate::icons::BIG).and_then(|k| st.icon(&k)) {
                     Some(b) if !shot.away => {
                         ui.p.image(&b, r, SHOT_ROUND, 1.0);
                         ui.p.stroke(r, SHOT_ROUND, 1.0, c.line);

@@ -1,14 +1,13 @@
 //! Per-recording GDI resources. The selector, desktop DC and cursor all use
 //! physical pixels in the same signed, per-monitor-aware coordinate space.
-use std::time::Instant;
 use windows::{
     core::{Error, Result},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
+        System::SystemInformation::GetTickCount,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
             WindowsAndMessaging::*,
         },
     },
@@ -19,55 +18,37 @@ pub(super) struct Grab {
     area: RECT,
     surface: Dib,
     cursor: Option<Pointer>,
-    clicks: bool,
-    held: u8,
-    pulse: Option<Pulse>,
 }
 
 impl Grab {
-    pub(super) fn new(area: RECT, cursor: bool, clicks: bool) -> Result<Self> {
+    pub(super) fn new(area: RECT, cursor: bool) -> Result<Self> {
         let surface = Dib::new(area.right.saturating_sub(area.left), area.bottom.saturating_sub(area.top))?;
         let screen = unsafe { GetDC(None) };
         if screen.is_invalid() {
             return Err(Error::from(E_FAIL));
         }
-        let mut grab = Self { screen, area, surface, cursor: cursor.then(Pointer::default), clicks, held: 0, pulse: None };
-        grab.reset_clicks();
-        Ok(grab)
-    }
-
-    pub(super) fn reset_clicks(&mut self) {
-        self.pulse = None;
-        if self.clicks {
-            self.held = buttons();
-        }
+        Ok(Self { screen, area, surface, cursor: cursor.then(Pointer::default) })
     }
 
     /// Top-down BGRA. MFVideoFormat_RGB32 ignores the high byte, so leave
     /// it untouched instead of walking the whole frame just to set alpha.
-    pub(super) fn frame(&mut self) -> Result<&[u8]> {
+    pub(super) fn frame(&mut self, clicks: Option<&mut Highlights>) -> Result<&[u8]> {
         self.surface.copy(self.screen, self.area.left, self.area.top, SRCCOPY | CAPTUREBLT)?;
-        let pressed = if self.clicks { buttons() } else { 0 };
-        let down = pressed & !self.held;
-        self.held = pressed;
-        let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-        let available = (down != 0 || self.cursor.is_some()) && unsafe { GetCursorInfo(&mut info) }.is_ok();
-        if available && down != 0 {
-            self.pulse = Pulse::new(info.ptScreenPos, self.area, down);
+        if let Some(clicks) = clicks {
+            clicks.paint(&mut self.surface, unsafe { GetTickCount() })?;
         }
-        if let Some(pulse) = &self.pulse {
-            let phase = pulse.start.elapsed().as_secs_f32() / 0.36;
-            if phase < 1.0 {
-                pulse.paint(&mut self.surface, phase)?;
-            } else {
-                self.pulse = None;
-            }
-        }
-        if available {
-            if let Some(cursor) = &mut self.cursor {
+        if let Some(cursor) = &mut self.cursor {
+            let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+            if unsafe { GetCursorInfo(&mut info) }.is_ok() {
                 cursor.paint(self.surface.dc, self.area, info);
             }
         }
+        self.last_frame()
+    }
+
+    /// Reuse the same DIB after a slow frame. Never read the desktop again
+    /// in response to Pause or Stop.
+    pub(super) fn last_frame(&mut self) -> Result<&[u8]> {
         Ok(self.surface.pixels()?)
     }
 }
@@ -178,25 +159,76 @@ impl Pointer {
     }
 }
 
-fn buttons() -> u8 {
-    let mut mask = 0;
-    for (i, key) in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().enumerate() {
-        if unsafe { GetAsyncKeyState(key.0.into()) } < 0 {
-            mask |= 1 << i;
+const LIFETIME_MS: u32 = 360;
+const MAX_PULSES: usize = 32;
+
+#[derive(Default)]
+pub(super) struct Highlights {
+    pending: Vec<Pulse>,
+    active: Vec<Pulse>,
+}
+
+impl Highlights {
+    pub(super) fn count(&self) -> usize {
+        self.pending.len() + self.active.len()
+    }
+
+    pub(super) fn press(&mut self, pt: POINT, area: RECT, time: u32, right: bool) {
+        let Some(pulse) = Pulse::new(pt, area, time, right) else { return };
+        if self.pending.len() == MAX_PULSES {
+            self.pending.remove(0);
+        }
+        self.pending.push(pulse);
+    }
+
+    fn paint(&mut self, dib: &mut Dib, now: u32) -> Result<()> {
+        if self.count() > 0 {
+            let (w, h) = (dib.w, dib.h);
+            self.render(dib.pixels()?, w, h, now);
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(&mut self, pixels: &mut [u8], w: i32, h: i32, now: u32) {
+        self.active.retain(|p| p.age(now) < LIFETIME_MS);
+        for mut pulse in self.pending.drain(..) {
+            // A stalled encoder must not age a new press out before its
+            // first frame. Keep at least half the fade for a late arrival.
+            if pulse.age(now) > LIFETIME_MS / 2 {
+                pulse.start = now.wrapping_sub(LIFETIME_MS / 2);
+            }
+            if self.active.len() == MAX_PULSES {
+                self.active.remove(0);
+            }
+            // Even two presses with the same timestamp need a visible gap.
+            // Leave a clear pixel between the two anti-aliased strokes
+            // even when the crop is too small for the usual DPI scale.
+            let gap = 3.0 + 2.0 / pulse.scale.min(1.0);
+            let mut radius = pulse.radius(now);
+            for old in self.active.iter_mut().rev() {
+                if old.center.x.abs_diff(pulse.center.x) <= 2 && old.center.y.abs_diff(pulse.center.y) <= 2 {
+                    old.offset = (old.offset + (radius + gap - old.radius(now)).max(0.0)).min(24.0);
+                    radius = old.radius(now);
+                }
+            }
+            self.active.push(pulse);
+        }
+        for pulse in &self.active {
+            pulse.paint(pixels, w, h, now);
         }
     }
-    mask
 }
 
 struct Pulse {
-    start: Instant,
+    start: u32,
     center: POINT,
     scale: f32,
     bgr: [u8; 3],
+    offset: f32,
 }
 
 impl Pulse {
-    fn new(pt: POINT, area: RECT, buttons: u8) -> Option<Self> {
+    fn new(pt: POINT, area: RECT, time: u32, right: bool) -> Option<Self> {
         if !(area.left..area.right).contains(&pt.x) || !(area.top..area.bottom).contains(&pt.y) {
             return None;
         }
@@ -205,22 +237,45 @@ impl Pulse {
             let _ = GetDpiForMonitor(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         }
         let center = POINT { x: pt.x - area.left, y: pt.y - area.top };
-        let bgr = if buttons & 2 != 0 { [75, 163, 255] } else { [255, 206, 54] };
-        Some(Self { start: Instant::now(), center, scale: (dx as f32 / 96.0).clamp(1.0, 5.0), bgr })
+        let bgr = if right { [75, 163, 255] } else { [255, 206, 54] };
+        let short_side = (area.right - area.left).min(area.bottom - area.top);
+        let scale = (dx as f32 / 96.0).clamp(1.0, 5.0).min(short_side as f32 / 52.0);
+        Some(Self { start: time, center, scale, bgr, offset: 0.0 })
+    }
+
+    fn age(&self, now: u32) -> u32 {
+        // MSG.time and GetTickCount share a wrapping millisecond clock.
+        (now.wrapping_sub(self.start) as i32).max(0) as u32
+    }
+
+    fn phase(&self, now: u32) -> f32 {
+        self.age(now) as f32 / LIFETIME_MS as f32
+    }
+
+    fn radius(&self, now: u32) -> f32 {
+        10.0 + 16.0 * self.phase(now) + self.offset
     }
 
     /// Fade a small antialiased ring at the original press position. The
     /// pointer is drawn last, even if it has moved away during the pulse.
-    fn paint(&self, dib: &mut Dib, phase: f32) -> Result<()> {
-        let radius = (10.0 + 16.0 * phase) * self.scale;
+    fn paint(&self, pixels: &mut [u8], w: i32, h: i32, now: u32) {
+        let phase = self.phase(now);
+        let radius = self.radius(now) * self.scale;
         let half = 1.5 * self.scale;
-        let reach = (radius + half + 1.0).ceil() as i32;
+        let outer = (radius + half + 0.5).powi(2);
+        let inner = (radius - half - 0.5).max(0.0).powi(2);
+        let reach = (radius + half + 0.5).ceil() as i32;
         let (cx, cy) = (self.center.x, self.center.y);
-        let (w, h) = (dib.w, dib.h);
-        let pixels = dib.pixels()?;
         for y in (cy - reach).max(0)..=(cy + reach).min(h - 1) {
-            for x in (cx - reach).max(0)..=(cx + reach).min(w - 1) {
-                let distance = (((x - cx).pow(2) + (y - cy).pow(2)) as f32).sqrt();
+            // Clip each scanline to the two edges of the ring. Round outwards
+            // for antialiasing and paint the centre column at most once.
+            let dy2 = (y - cy).pow(2) as f32;
+            let far = (outer - dy2).max(0.0).sqrt().ceil() as i32;
+            let near = (inner - dy2).max(0.0).sqrt().floor() as i32;
+            let left = (cx - far).max(0)..=cx - near.max(1);
+            let right = cx + near..=(cx + far).min(w - 1);
+            for x in left.chain(right) {
+                let distance = ((x - cx).pow(2) as f32 + dy2).sqrt();
                 let alpha = (half + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0) * (1.0 - phase);
                 if alpha > 0.0 {
                     let at = ((y * w + x) * 4) as usize;
@@ -230,13 +285,100 @@ impl Pulse {
                 }
             }
         }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_ring_edges_match_full_frame_at_fractional_dpi() {
+        let (w, h) = (127, 95);
+        for (x, y, scale, offset) in [(0, 0, 1.25, 0.0), (63, 47, 1.75, 5.0), (126, 94, 2.0, 0.0), (9, 70, 0.625, 4.0)] {
+            let pulse = Pulse { start: 0, center: POINT { x, y }, scale, bgr: [255, 206, 54], offset };
+            let mut pixels = vec![0; (w * h * 4) as usize];
+            pulse.paint(&mut pixels, w, h, 95);
+            let radius = pulse.radius(95) * scale;
+            for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let dx = i as i32 % w - x;
+                let dy = i as i32 / w - y;
+                let distance = ((dx * dx + dy * dy) as f32).sqrt();
+                let coverage = (1.5 * scale + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
+                let alpha = coverage * (1.0 - pulse.phase(95));
+                assert_eq!(pixel[..3], pulse.bgr.map(|value| (value as f32 * alpha).round() as u8));
+                assert_eq!(pixel[3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn two_presses_between_frames_leave_two_visible_rings() -> Result<()> {
+        let area = RECT { left: -128, top: -64, right: 0, bottom: 64 };
+        let center = POINT { x: -64, y: 0 };
+        let mut dib = Dib::new(128, 128)?;
+        for times in [&[10, 35][..], &[10, 10, 10]] {
+            let mut highlights = Highlights::default();
+            for &time in times {
+                highlights.press(center, area, time, false);
+            }
+            // At 20 FPS the first frame after all these presses is at 50 ms.
+            // Count distinct painted bands on the radius, including the gap.
+            for pulse in &mut highlights.pending {
+                pulse.scale = 1.0;
+            }
+            dib.pixels()?.fill(0);
+            highlights.paint(&mut dib, 50)?;
+            let row = &dib.pixels()?[(64 * 128 + 64) * 4..65 * 128 * 4];
+            let rings = row.as_chunks::<4>().0.windows(2).filter(|w| w[0][0] == 0 && w[1][0] != 0).count();
+            assert_eq!(rings, times.len());
+            highlights.paint(&mut dib, 370)?;
+            assert_eq!(highlights.count(), times.iter().filter(|&&t| t > 10).count());
+            highlights.paint(&mut dib, 395)?;
+            assert_eq!(highlights.count(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_crop_keeps_both_waves_visible_after_a_stall() -> Result<()> {
+        let area = RECT { left: 0, top: 0, right: 32, bottom: 32 };
+        let mut highlights = Highlights::default();
+        for time in [10, 35] {
+            highlights.press(POINT { x: 16, y: 16 }, area, time, false);
+        }
+        let mut dib = Dib::new(32, 32)?;
+        dib.pixels()?.fill(0);
+        highlights.paint(&mut dib, 600)?;
+        let row = &dib.pixels()?[(16 * 32 + 16) * 4..17 * 32 * 4];
+        let rings = row.as_chunks::<4>().0.windows(2).filter(|w| w[0][0] == 0 && w[1][0] != 0).count();
+        assert_eq!(rings, 2);
+        highlights.paint(&mut dib, 780)?;
+        assert_eq!(highlights.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_positions_and_colours_survive_outside_click_and_tick_wrap() -> Result<()> {
+        let area = RECT { left: -128, top: 0, right: 0, bottom: 64 };
+        let mut highlights = Highlights::default();
+        highlights.press(POINT { x: -96, y: 32 }, area, u32::MAX - 9, false);
+        highlights.press(POINT { x: -32, y: 32 }, area, 5, true);
+        highlights.press(POINT { x: 0, y: 32 }, area, 6, true);
+        let mut dib = Dib::new(128, 64)?;
+        dib.pixels()?.fill(0);
+        for p in &mut highlights.pending {
+            p.scale = 1.0;
+        }
+        highlights.paint(&mut dib, 10)?;
+        assert_eq!(highlights.count(), 2);
+        assert_eq!(highlights.active[0].age(10), 20);
+        let row = &dib.pixels()?[32 * 128 * 4..33 * 128 * 4];
+        let left = &row[43 * 4..44 * 4];
+        let right = &row[106 * 4..107 * 4];
+        assert!(left[0] > left[2] && right[2] > right[0]);
+        Ok(())
+    }
 
     #[test]
     fn reuses_top_down_crop_and_clips_clicks() -> Result<()> {
@@ -247,10 +389,10 @@ mod tests {
         let first = crop.pixels()?.to_vec();
         assert_eq!(&first[..3], &[0x11, 0x22, 0x33]);
         let area = RECT { left: -90, top: -80, right: -26, bottom: -16 };
-        assert!(Pulse::new(POINT { x: -26, y: -80 }, area, 1).is_none());
-        let mut pulse = Pulse::new(POINT { x: -90, y: -80 }, area, 1).unwrap();
+        assert!(Pulse::new(POINT { x: -26, y: -80 }, area, 0, false).is_none());
+        let mut pulse = Pulse::new(POINT { x: -90, y: -80 }, area, 0, false).unwrap();
         pulse.scale = 1.0;
-        pulse.paint(&mut crop, 0.0)?;
+        pulse.paint(crop.pixels()?, 64, 64, 0);
         assert_eq!(&crop.pixels()?[40..43], &pulse.bgr);
         assert_eq!(&crop.pixels()?[..4], &first[..4]);
         crop.copy(source.dc, 4, 5, SRCCOPY)?;

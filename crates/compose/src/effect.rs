@@ -16,16 +16,24 @@ pub enum Value {
 pub struct Effect {
     id: GUID,
     values: Vec<Value>,
-    source: IGraphicsEffectSource,
+    sources: Vec<IGraphicsEffectSource>,
 }
 
 impl Effect {
     pub fn saturation(source: IGraphicsEffectSource, amount: f32) -> IGraphicsEffect {
-        Effect { id: CLSID_D2D1Saturation, values: vec![Value::F32(amount)], source }.into()
+        Effect { id: CLSID_D2D1Saturation, values: vec![Value::F32(amount)], sources: vec![source] }.into()
     }
     pub fn blur(source: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffect {
         // Deviation, optimisation (balanced), border (hard: no transparent edge creeping in).
-        Effect { id: CLSID_D2D1GaussianBlur, values: vec![Value::F32(sigma), Value::U32(1), Value::U32(1)], source }.into()
+        Effect { id: CLSID_D2D1GaussianBlur, values: vec![Value::F32(sigma), Value::U32(1), Value::U32(1)], sources: vec![source] }.into()
+    }
+
+    /// Windows disallows geometric transforms on backdrop brushes. Keep
+    /// the live scene in place and concentrate light and colour at the rim.
+    pub fn live_edge(source: IGraphicsEffectSource, mask: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+        let saturated = Self::saturation(source, 1.24);
+        let light: IGraphicsEffect = Effect { id: CLSID_D2D1Exposure, values: vec![Value::F32(0.65)], sources: vec![saturated.cast()?] }.into();
+        Ok(Effect { id: CLSID_D2D1Composite, values: vec![Value::U32(Common::D2D1_COMPOSITE_MODE_SOURCE_IN.0 as u32)], sources: vec![mask, light.cast()?] }.into())
     }
 }
 
@@ -55,10 +63,10 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
             None => Err(E_INVALIDARG.into()),
         }
     }
-    fn GetSource(&self, _: u32) -> Result<IGraphicsEffectSource> {
-        Ok(self.source.clone())
+    fn GetSource(&self, index: u32) -> Result<IGraphicsEffectSource> {
+        self.sources.get(index as usize).cloned().ok_or_else(|| Error::from(E_INVALIDARG))
     }
     fn GetSourceCount(&self) -> Result<u32> {
-        Ok(1)
+        Ok(self.sources.len() as u32)
     }
 }

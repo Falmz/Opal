@@ -23,6 +23,7 @@ pub mod tray_menu;
 pub mod typing;
 pub mod typing_check;
 pub mod usage;
+pub mod video;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

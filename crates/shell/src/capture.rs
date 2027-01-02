@@ -10,15 +10,25 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 /// Closing a panel starts an animation. Let the compositor finish it before
 /// showing the selector or sampling pixels, without blocking the UI thread.
 pub fn run(tool: Capture, link: &Link, history: bool, shot_text: bool, retreat: Duration) {
+    // Reserve before the animation so a double invocation cannot open
+    // a second selector after the first was cancelled.
+    let recording = if tool == Capture::Record {
+        let Some(session) = crate::record::Session::reserve() else { return };
+        Some(session)
+    } else {
+        None
+    };
     let link = link.clone();
     util::thread("screen tools", move || {
         std::thread::sleep(retreat + Duration::from_millis(40));
         let _ = unsafe { DwmFlush() };
+        if let Some(session) = recording {
+            return session.run();
+        }
         // QR codes and extracted text may contain private data. Never open
         // a link automatically or repeat the contents in a notification.
         match tool {
             Capture::Picker => crate::pick::colour(&link),
-            Capture::Record => crate::record::start(),
             _ => match capture(tool) {
                 Ok(None) => {}
                 Ok(Some(clip)) => link.copy_capture(tool.label(), clip, history, shot_text),

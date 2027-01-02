@@ -37,12 +37,11 @@ fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, scor
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
 }
 
-pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
-    let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
+fn app_hit(st: &State, app: &smooth_platform::apps::App, score: i32) -> Hit {
+    let id = &app.id;
+    let key = st.cfg.bar.icons.get(id).unwrap_or(id).clone();
     let game = id.starts_with("steam:");
-    let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
-    h.more = with_app(st, id).concat();
-    h
+    hit(&app.name, "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.clone()), score)
 }
 /// Where the program of an app is.
 pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
@@ -82,9 +81,16 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
 }
 /// After something was pinned or unpinned, with the results still on the screen.
 pub fn pins_changed(st: &mut State) {
-    let more: Vec<_> = st.results.iter().map(|h| if let Act::Launch(id) = &h.act { Some(with_app(st, id).concat()) } else { None }).collect();
-    for (h, more) in st.results.iter_mut().zip(more) {
-        h.more = more.unwrap_or(std::mem::take(&mut h.more));
+    let mut hits = std::mem::take(&mut st.results);
+    app_actions(st, &mut hits);
+    st.results = hits;
+}
+
+fn app_actions(st: &State, hits: &mut [Hit]) {
+    for h in hits.iter_mut().take(crate::views::start::ROWS) {
+        if let Act::Launch(id) = &h.act {
+            h.more = with_app(st, id).concat();
+        }
     }
 }
 pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
@@ -115,11 +121,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
+    let matcher = search::Query::new(q);
     for a in &st.apps {
-        if let Some(s) = search::score(q, &a.name) {
+        if let Some(s) = matcher.score(&a.name) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            v.push(app_hit(st, a, s.saturating_add(known)));
         }
     }
     let commands: [(&'static str, char, Act); 13] = [
@@ -141,18 +148,18 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        if let Some(s) = matcher.score(tr(name)).max(matcher.score(name)) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
     for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        if let Some(s) = matcher.score(tr(name)).max(matcher.score(name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
         }
     }
     for w in &st.wins {
         if q.chars().count() >= 3 {
-            if let Some(s) = search::score(q, &w.title).filter(|s| *s > 100) {
+            if let Some(s) = matcher.score(&w.title).filter(|s| *s > 100) {
                 let id = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
                 v.push(hit(&w.title, &st.app_name(&id), IconRef::App(id), tr("Open window"), Act::Window(w.hwnd), s - 70));
             }
@@ -164,15 +171,65 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let e = st.cfg.search.engine;
     v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
     sort(&mut v);
+    app_actions(st, &mut v);
     v
 }
-pub fn sort(v: &mut [Hit]) {
+fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
+}
+
+// Two files can share a name and a button label. A result that moved under
+// the pointer while the button was down must not inherit the click.
+pub fn target<'a>(st: &'a State, act: &'a Act) -> Option<&'a str> {
+    let act = match act {
+        Act::Result(i) => &st.results.get(*i)?.act,
+        other => other,
+    };
+    match act {
+        Act::Url(s) | Act::Launch(s) | Act::Admin(s) | Act::Copy(s) | Act::Reveal(s) | Act::Pin(s) | Act::Unpin(s) | Act::StartPin(s, _) | Act::Uninstall(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn selection(st: &State) -> Option<Hit> {
+    // The automatic top suggestion follows the best match until the user
+    // navigates down the list. Keep a file stable across the two index reads.
+    st.results.get(st.selected).filter(|h| st.selected != 0 || matches!(h.icon, IconRef::File(_))).cloned()
+}
+
+fn restore(st: &mut State, selected: Option<Hit>) {
+    st.selected = selected
+        .and_then(|old| {
+            st.results.iter().take(crate::views::start::ROWS).position(|h| {
+                h.icon == old.icon
+                    && h.title == old.title
+                    && h.sub == old.sub
+                    && match (&h.act, &old.act) {
+                        (Act::Window(a), Act::Window(b)) => a == b,
+                        _ => target(st, &h.act) == target(st, &old.act),
+                    }
+            })
+        })
+        .unwrap_or(0);
+}
+
+pub fn replace_results(st: &mut State, hits: Vec<Hit>) {
+    let selected = selection(st);
+    st.results = hits;
+    restore(st, selected);
+}
+
+pub fn merge_files(st: &mut State, files: &[smooth_platform::files::Hit]) {
+    let selected = selection(st);
+    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
+    st.results.extend(files.iter().map(file_hit));
+    sort(&mut st.results);
+    restore(st, selected);
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !v.is_empty() {
+    if st.cfg.search.files && !v.is_empty() {
         v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
         sort(&mut v);
     }
@@ -267,6 +324,50 @@ mod tests {
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
     }
+    #[test]
+    fn a_late_file_result_keeps_the_chosen_path_even_if_names_match() {
+        let mut st = state();
+        let file = |path: &str| smooth_platform::files::Hit { name: "notes.txt".into(), path: path.into(), folder: false };
+        let chosen = file(r"C:\home\notes.txt");
+        let other = file(r"D:\archive\notes.txt");
+        merge_files(&mut st, std::slice::from_ref(&chosen));
+        let button = Act::Result(0);
+        let pressed = target(&st, &button).unwrap().to_owned();
+        merge_files(&mut st, &[other, chosen]);
+        assert_ne!(target(&st, &button).unwrap(), pressed);
+        assert_eq!(st.selected, 1);
+        assert_eq!(target(&st, &Act::Result(st.selected)).unwrap(), pressed);
+        merge_files(&mut st, &[]);
+        assert_eq!(st.selected, 0);
+        assert!(target(&st, &button).is_none());
+    }
+
+    #[test]
+    fn a_file_batch_does_not_change_a_keyboard_choice_or_keep_disabled_hits() {
+        let mut st = state();
+        st.results = results(&st, "notep");
+        st.selected = st.results.iter().position(|h| h.score == 40).unwrap();
+        let selected = st.results[st.selected].title.clone();
+        merge_files(&mut st, &[smooth_platform::files::Hit { name: "note.txt".into(), path: r"C:\note.txt".into(), folder: false }]);
+        assert_eq!(st.results[st.selected].title, selected);
+        assert!(st.results.iter().any(|h| matches!(h.icon, IconRef::File(_))));
+        st.cfg.search.files = false;
+        assert!(!refresh(&st, "notep", &st.results).iter().any(|h| matches!(h.icon, IconRef::File(_))));
+    }
+
+    #[test]
+    fn only_visible_app_rows_need_action_menus() {
+        let mut st = state();
+        st.apps = (0..200).map(|i| smooth_platform::apps::App { id: format!("app{i}"), name: format!("Opal test {i}"), ..Default::default() }).collect();
+        st.results = results(&st, "opal test");
+        for _ in 0..2 {
+            let rows = crate::views::start::ROWS;
+            assert!(st.results[..rows].iter().all(|h| !h.more.is_empty()));
+            assert!(st.results[rows..].iter().all(|h| h.more.is_empty()));
+            pins_changed(&mut st);
+        }
+    }
+
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {
         let mut st = state();

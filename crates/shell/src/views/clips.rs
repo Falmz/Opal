@@ -1,7 +1,7 @@
 //! What was copied: the list under Win+V with a closer look at what is selected, and the card of a
 //! screenshot that was just taken.
 use super::home::ago;
-use crate::icons::BIG;
+use crate::icons::{clip_key, BIG, PREVIEW};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, TextStyle};
@@ -208,7 +208,7 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
         return;
     }
     let sign = match &i.kind {
-        _ if i.face().is_some() => match i.face().and_then(|p| ui.st.icon(&format!("preview:{p}"))) {
+        _ if i.face().is_some() => match clip_key(i, PREVIEW).and_then(|k| ui.st.icon(&k)) {
             Some(b) => {
                 ui.p.image(&b, r, radius, 1.0);
                 return ui.p.stroke(r, radius, 1.0, c.line);
@@ -270,10 +270,10 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     }
     a.cut_bottom(8.0);
 
-    if let Some(p) = i.face() {
+    if let Some(key) = clip_key(i, BIG) {
         // The small one stands in until the large one is there.
-        let large = st.icon(&format!("{BIG}{p}"));
-        match large.or_else(|| st.icon(&format!("preview:{p}"))) {
+        let large = st.icon(&key);
+        match large.or_else(|| st.icon(&clip_key(i, PREVIEW)?)) {
             Some(b) => framed(ui, &b, a),
             None => ui.p.icon(g::PICTURE, a, 34.0, c.faint),
         }
@@ -357,7 +357,7 @@ pub fn shot(ui: &mut Ui) {
     let mut foot = a.cut_bottom(SHOT_FOOT);
     a.cut_bottom(8.0);
     ui.p.fill(a, 18.0, c.well);
-    if let Some(b) = st.icon(&format!("{BIG}{p}")) {
+    if let Some(b) = clip_key(i, BIG).and_then(|k| st.icon(&k)) {
         let (w, h) = (b.w as f32, b.h as f32);
         let k = (a.w / w).min(a.h / h).min(2.0);
         let r = a.center(w * k, h * k);

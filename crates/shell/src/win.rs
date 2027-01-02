@@ -38,6 +38,7 @@ pub enum Ev {
     Clipboard,
     Settings(u32),
     Display,
+    Devices,
     /// Woke up from sleep.
     Resumed,
     /// The screen went on or off, or the session was locked or unlocked.
@@ -61,6 +62,35 @@ pub enum Call {
     Quit = 2,
 }
 
+// Lighting up the lock screen does not unlock the session. Likewise,
+// unlocking is not enough while the display is still off.
+#[derive(Clone, Copy, Default)]
+struct Visibility {
+    locked: bool,
+    display_off: bool,
+}
+
+impl Visibility {
+    fn visible(self) -> bool {
+        !self.locked && !self.display_off
+    }
+
+    fn change(&mut self, update: impl FnOnce(&mut Self)) -> Option<bool> {
+        let before = self.visible();
+        update(self);
+        (before != self.visible()).then(|| self.visible())
+    }
+}
+
+fn visibility(update: impl FnOnce(&mut Visibility)) {
+    let mut state = VISIBILITY.get();
+    let changed = state.change(update);
+    VISIBILITY.set(state);
+    if let Some(on) = changed {
+        push(Ev::Visible(on));
+    }
+}
+
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
@@ -68,27 +98,72 @@ thread_local! {
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    static HOST_WINDOW: Cell<isize> = const { Cell::new(0) };
+    static VISIBILITY: Cell<Visibility> = Cell::new(Visibility::default());
 }
 
 pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
 
+fn enqueue(q: &mut VecDeque<Ev>, e: Ev) {
+    // Consecutive broadcasts from the host and overlays refer to the same
+    // state. Never merge across input, session or clipboard events.
+    if matches!(e, Ev::Settings(_) | Ev::Display | Ev::Devices | Ev::Power | Ev::Explorer | Ev::Resumed) && q.back() == Some(&e) {
+        return;
+    }
+    if matches!((&e, q.back()), (Ev::Move(a, ..), Some(Ev::Move(b, ..))) if a == b) {
+        q.pop_back();
+    }
+    q.push_back(e);
+}
+
 pub fn push(e: Ev) {
-    QUEUE.with_borrow_mut(|q| {
-        if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
-            if a == b {
-                q.pop_back();
-            }
-        }
-        q.push_back(e);
-    });
+    QUEUE.with_borrow_mut(|q| enqueue(q, e));
     // Many messages are sent, not posted, and `GetMessageW` handles those without returning. A
     // posted one makes it return, so that the event is not left until something else happens.
     if !CALLED.replace(true) {
         unsafe {
-            let _ = PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0));
+            if PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)).is_err() {
+                CALLED.set(false);
+            }
         }
+    }
+}
+pub fn pending() -> bool {
+    QUEUE.with_borrow(|q| !q.is_empty())
+}
+
+/// Bound native dispatch so a constant stream of posted messages leaves
+/// time for input handling, worker results, timers and composition.
+pub fn dispatch(host: isize, wait_ms: Option<u32>) -> bool {
+    unsafe {
+        let mut m = MSG::default();
+        if let Some(ms) = wait_ms {
+            // The compositor commits pending changes inside GetMessageW.
+            if SetTimer(Some(hwnd(host)), 1, ms, None) != 0 {
+                if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                    return false;
+                }
+                // Translate the key that woke us up as well.
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            } else {
+                // Never block indefinitely if Windows could not arm the timer.
+                let _ = MsgWaitForMultipleObjectsEx(None, ms.min(50), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+        for _ in 0..256 {
+            if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            if m.message == WM_QUIT {
+                return false;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        true
     }
 }
 pub fn next() -> Option<Ev> {
@@ -178,19 +253,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
-            WM_POWERBROADCAST => match w.0 as u32 {
+            WM_DEVICECHANGE if me == HOST_WINDOW.get() && w.0 == DBT_DEVNODES_CHANGED as usize => {
+                push(Ev::Devices);
+                return LRESULT(1);
+            }
+            WM_POWERBROADCAST if me == HOST_WINDOW.get() => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
-                PBT_POWERSETTINGCHANGE => {
+                PBT_POWERSETTINGCHANGE if l.0 != 0 => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
-                    if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
-                        push(Ev::Visible(s.Data[0] != 0));
+                    if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE && s.DataLength >= 4 && s.Data[0] <= 2 {
+                        visibility(|v| v.display_off = s.Data[0] == 0);
                     }
                 }
+                PBT_POWERSETTINGCHANGE => {}
                 _ => push(Ev::Power),
             },
-            WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
+            WM_WTSSESSION_CHANGE if me == HOST_WINDOW.get() => match w.0 as u32 {
+                WTS_SESSION_LOCK => visibility(|v| v.locked = true),
+                WTS_SESSION_UNLOCK => visibility(|v| v.locked = false),
                 _ => {}
             },
             WM_QUERYENDSESSION => {
@@ -207,7 +287,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP and friends: look at the windows again.
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
-            _ if m == explorer && explorer != 0 => push(Ev::Explorer),
+            // TaskbarCreated is broadcast to every overlay on every monitor.
+            _ if m == explorer && explorer != 0 && me == HOST_WINDOW.get() => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -241,6 +322,8 @@ pub fn host() -> Result<isize> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        HOST_WINDOW.set(id(h));
+        VISIBILITY.set(Visibility::default());
         let _ = RegisterShellHookWindow(h);
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
@@ -260,7 +343,12 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
         let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
-        SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
+        // An unmasked input window could intercept the entire monitor.
+        if !region(id(input), &[]) {
+            destroy(id(input));
+            destroy(id(show));
+            return Err(Error::from_hresult(E_FAIL));
+        }
         for h in [show, input] {
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
@@ -272,15 +360,25 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
     }
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
-pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
+pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) -> bool {
     unsafe {
-        let all = CreateRectRgn(0, 0, 0, 0);
-        for (l, t, r, b, q) in boxes {
-            let one = CreateRoundRectRgn(*l, *t, *r + 1, *b + 1, *q * 2, *q * 2);
-            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
-            let _ = DeleteObject(one.into());
+        let all = Owned::new(CreateRectRgn(0, 0, 0, 0));
+        if all.is_invalid() {
+            return false;
         }
-        SetWindowRgn(hwnd(input), Some(all), false);
+        for &(l, t, r, b, q) in boxes {
+            let (Some(right), Some(bottom), Some(diameter)) = (r.checked_add(1), b.checked_add(1), q.checked_mul(2)) else { return false };
+            let one = Owned::new(CreateRoundRectRgn(l, t, right, bottom, diameter, diameter));
+            if one.is_invalid() || CombineRgn(Some(*all), Some(*all), Some(*one), RGN_OR) == RGN_ERROR {
+                return false;
+            }
+        }
+        if SetWindowRgn(hwnd(input), Some(*all), false) == 0 {
+            return false;
+        }
+        // Only a successful SetWindowRgn transfers ownership to Windows.
+        std::mem::forget(all);
+        true
     }
 }
 pub fn visible(h: isize, on: bool) {
@@ -357,5 +455,102 @@ pub fn call(c: Call) -> Option<u32> {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_dispatch_yields_during_a_flood_and_stops_at_quit() {
+        std::thread::spawn(|| unsafe {
+            let mut m = MSG::default();
+            let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+            let id = GetCurrentThreadId();
+            for _ in 0..300 {
+                PostThreadMessageW(id, WM_NULL, WPARAM(0), LPARAM(0)).unwrap();
+            }
+            PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap();
+            PostThreadMessageW(id, WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+            assert!(dispatch(0, None));
+            assert!(!dispatch(0, None));
+            assert!(PeekMessageW(&mut m, None, WM_APP, WM_APP, PM_REMOVE).as_bool());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn duplicate_broadcasts_do_not_merge_input_or_cross_session_events() {
+        let mut q = VecDeque::new();
+        for event in [Ev::Devices, Ev::Display, Ev::Settings(0x14), Ev::Settings(0), Ev::Power, Ev::Explorer, Ev::Resumed] {
+            for _ in 0..1000 {
+                enqueue(&mut q, event.clone());
+            }
+        }
+        assert_eq!(q.len(), 7);
+        assert_eq!(q[2], Ev::Settings(0x14));
+        assert_eq!(q[3], Ev::Settings(0));
+        q.clear();
+        let events = [Ev::Devices, Ev::Visible(false), Ev::Devices, Ev::Key(65), Ev::Key(65), Ev::Clipboard, Ev::Clipboard];
+        for event in events.iter().cloned() {
+            enqueue(&mut q, event);
+        }
+        assert_eq!(q, events);
+        enqueue(&mut q, Ev::Move(1, 0, 0));
+        enqueue(&mut q, Ev::Move(1, 3, 5));
+        enqueue(&mut q, Ev::Move(2, 4, 6));
+        assert_eq!(q.len(), events.len() + 2);
+        assert_eq!(q[events.len()], Ev::Move(1, 3, 5));
+    }
+
+    #[test]
+    fn hidden_input_window_keeps_the_last_complete_region_on_failure() {
+        struct Window(isize);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                destroy(self.0);
+            }
+        }
+        unsafe {
+            let h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 120, 80, None, None, None, None).unwrap();
+            let window = Window(id(h));
+            let probe = Owned::new(CreateRectRgn(0, 0, 0, 0));
+            assert!(region(window.0, &[]));
+            assert_eq!(GetWindowRgn(h, *probe), NULLREGION);
+            assert!(region(window.0, &[(0, 0, 25, 30, 0), (50, 0, 100, 30, 6)]));
+            assert!(!region(window.0, &[(0, 0, 110, 50, 2), (0, 0, i32::MAX, 1, 0)]));
+            assert_ne!(GetWindowRgn(h, *probe), RGN_ERROR);
+            assert!(PtInRegion(*probe, 10, 10).as_bool());
+            assert!(!PtInRegion(*probe, 40, 10).as_bool());
+            assert!(PtInRegion(*probe, 60, 10).as_bool());
+            assert!(region(window.0, &[]));
+            assert_eq!(GetWindowRgn(h, *probe), NULLREGION);
+            assert!(!IsWindowVisible(h).as_bool());
+            drop(window);
+            assert!(!region(id(h), &[(0, 0, 25, 30, 0)]));
+        }
+    }
+
+    #[test]
+    fn waking_a_locked_display_does_not_resume_background_work() {
+        let mut v = Visibility::default();
+        assert_eq!(v.change(|v| v.locked = true), Some(false));
+        assert_eq!(v.change(|v| v.display_off = true), None);
+        assert_eq!(v.change(|v| v.display_off = false), None);
+        assert!(!v.visible());
+        assert_eq!(v.change(|v| v.locked = false), Some(true));
+        assert_eq!(v.change(|v| v.locked = false), None);
+    }
+
+    #[test]
+    fn unlocking_an_unlit_display_waits_for_the_display_notification() {
+        let mut v = Visibility::default();
+        assert_eq!(v.change(|v| v.display_off = true), Some(false));
+        assert_eq!(v.change(|v| v.locked = true), None);
+        assert_eq!(v.change(|v| v.locked = false), None);
+        assert!(!v.visible());
+        assert_eq!(v.change(|v| v.display_off = false), Some(true));
     }
 }

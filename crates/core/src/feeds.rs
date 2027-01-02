@@ -11,7 +11,7 @@ pub struct Town {
     pub lon: f64,
 }
 
-/// Open-Meteo's geocoding answer: every town of that name, so the user can pick.
+/// The six choices requested by the weather settings.
 pub fn towns(json: &str) -> Vec<Town> {
     let v: Value = serde_json::from_str(json).unwrap_or_default();
     let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -20,9 +20,15 @@ pub fn towns(json: &str) -> Vec<Town> {
         .into_iter()
         .flatten()
         .filter_map(|t| {
+            let (lat, lon) = (t["latitude"].as_f64()?, t["longitude"].as_f64()?);
+            let name = t["name"].as_str()?.trim();
+            if name.is_empty() || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                return None;
+            }
             let region = [s(t, "admin1"), s(t, "country")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
-            Some(Town { name: s(t, "name"), region, lat: t["latitude"].as_f64()?, lon: t["longitude"].as_f64()? })
+            Some(Town { name: name.into(), region, lat, lon })
         })
+        .take(6)
         .collect()
 }
 
@@ -66,7 +72,7 @@ pub struct Weather {
 pub fn weather(json: &str) -> Option<Weather> {
     let v: Value = serde_json::from_str(json).ok()?;
     let c = v.get("current")?;
-    let f = |x: &Value| x.as_f64().unwrap_or(0.0) as f32;
+    let f = |x: &Value| x.as_f64().map(|n| n as f32).filter(|n| n.is_finite());
     let now = c["time"].as_str()?;
     let h = &v["hourly"];
     let hours = h["time"]
@@ -75,20 +81,32 @@ pub fn weather(json: &str) -> Option<Weather> {
         .enumerate()
         .filter(|(_, t)| t.as_str().is_some_and(|t| t >= now.get(..13).unwrap_or(now)))
         .take(24)
-        .filter_map(|(i, t)| Some((t.as_str()?.get(11..13)?.parse().ok()?, f(&h["temperature_2m"][i]), sky(h["weather_code"][i].as_i64()?), f(&h["precipitation_probability"][i]))))
+        .filter_map(|(i, t)| {
+            let hour = t.as_str()?.get(11..13)?.parse::<u8>().ok().filter(|h| *h < 24)?;
+            let probability = f(&h["precipitation_probability"][i]).unwrap_or_default().clamp(0., 100.);
+            Some((hour, f(&h["temperature_2m"][i])?, sky(h["weather_code"][i].as_i64()?), probability))
+        })
         .collect();
     let d = &v["daily"];
     let days = d["time"]
         .as_array()?
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?))))
+        .take(7)
+        .filter_map(|(i, t)| {
+            let (lo, hi) = (f(&d["temperature_2m_min"][i])?, f(&d["temperature_2m_max"][i])?);
+            if lo > hi || !(hi - lo).is_finite() {
+                return None;
+            }
+            Some((Date::parse(t.as_str()?)?, lo, hi, sky(d["weather_code"][i].as_i64()?)))
+        })
         .collect();
+    let temp = f(&c["temperature_2m"])?;
     Some(Weather {
-        temp: f(&c["temperature_2m"]),
-        feels: f(&c["apparent_temperature"]),
-        wind: f(&c["wind_speed_10m"]),
-        humidity: f(&c["relative_humidity_2m"]),
+        temp,
+        feels: f(&c["apparent_temperature"]).unwrap_or(temp),
+        wind: f(&c["wind_speed_10m"]).unwrap_or_default().max(0.),
+        humidity: f(&c["relative_humidity_2m"]).unwrap_or_default().clamp(0., 100.),
         sky: sky(c["weather_code"].as_i64()?),
         day: c["is_day"].as_i64() != Some(0),
         hours,
@@ -147,6 +165,26 @@ mod tests {
         assert_eq!(t[1].region, "Ontario, Canada");
         assert!(towns("{}").is_empty() && towns("x").is_empty());
     }
+    #[test]
+    fn limits_suggestions_and_rejects_bad_coordinates() {
+        let valid = r#"{"name":"Kraków","latitude":50,"longitude":20}"#;
+        let input = format!(r#"{{"results":[{{"name":"x","latitude":91,"longitude":20}},{}]}}"#, [valid; 10].join(","));
+        let choices = towns(&input);
+        assert_eq!(choices.len(), 6);
+        assert!(choices.iter().all(|t| t.name == "Kraków"));
+    }
+
+    #[test]
+    fn invalid_temperatures_do_not_reach_the_widget() {
+        let json = r#"{"current":{"time":"2026-12-24T11:15","temperature_2m":3,"relative_humidity_2m":105,"weather_code":1},
+          "hourly":{"time":["2026-12-24T99:00"],"temperature_2m":[1],"weather_code":[3]},
+          "daily":{"time":["2026-12-24"],"temperature_2m_min":[1],"temperature_2m_max":[1e90],"weather_code":[95]}}"#;
+        let w = weather(json).unwrap();
+        assert!(w.days.is_empty() && w.hours.is_empty());
+        assert_eq!((w.feels, w.humidity), (3., 100.));
+        assert!(weather(&json.replace(":3,", ":1e90,")).is_none());
+    }
+
     #[test]
     fn reads_weather() {
         let w = weather(

@@ -172,15 +172,16 @@ fn allows_after(c: u16) -> bool {
     char::from_u32(c.into()).is_some_and(|c| c.is_whitespace() || ".,!?;:…»)]}".contains(c))
 }
 
-fn edit(h: HWND, pos: usize, from: &str, to: &str) -> Option<()> {
+fn edit(h: HWND, pos: usize, from: &str, to: &str, current: impl Fn() -> bool) -> Option<()> {
     let start = pos.checked_sub(from.encode_utf16().count())?;
     let text: Vec<u16> = to.encode_utf16().chain([0]).collect();
-    if protected(h) || position(h)? != pos {
+    if protected(h) || position(h)? != pos || !current() {
         return None;
     }
     if start < pos {
         send(h, EM_SETSEL, start, pos as isize)?;
-        if send(h, EM_GETSEL, 0, 0)? != (pos << 16 | start) {
+        // EM_SETSEL can synchronously notify the owner and move focus.
+        if send(h, EM_GETSEL, 0, 0)? != (pos << 16 | start) || protected(h) || !current() {
             return None;
         }
     }
@@ -205,6 +206,14 @@ enum At {
 }
 
 impl Snapshot {
+    pub fn focused(&self, editor: &Editor) -> bool {
+        Target::current() == Some(self.target)
+            && match &self.at {
+                At::Edit(_) => !protected(hwnd(self.target.focus)),
+                At::Range(el, _) => editor.still_focused(el),
+            }
+    }
+
     pub fn supports_break(&self) -> bool {
         matches!(self.at, At::Edit(_))
     }
@@ -217,7 +226,7 @@ impl Snapshot {
         self.target == other.target
             && match (&self.at, &other.at) {
                 (At::Edit(_), At::Edit(_)) => true,
-                (At::Range(a, _), At::Range(b, _)) => unsafe { editor.automation.as_ref().is_some_and(|ui| ui.CompareElements(a, b).is_ok_and(|v| v.as_bool())) },
+                (At::Range(a, _), At::Range(b, _)) => editor.same_element(a, b),
                 _ => false,
             }
     }
@@ -233,7 +242,104 @@ impl Snapshot {
     }
 }
 
+fn matches_process(expected: u32, reported: u32, verify_window: impl FnOnce() -> bool) -> bool {
+    expected != 0 && (reported == expected || (reported == 0 && verify_window()))
+}
+
+// In Windows Sandbox Chromium can report PID 0 for the entire UIA tree.
+// Only accept such a field if its actual ancestor is the current browser
+// window. Never treat missing data as a match or override a conflicting PID.
+fn belongs_to_target(ui: &IUIAutomation, el: &IUIAutomationElement, target: Target) -> bool {
+    let pid = wins::pid(hwnd(target.focus));
+    let Ok(reported) = (unsafe { el.CurrentProcessId() }) else { return false };
+    matches_process(pid, reported as u32, || chrome_window_matches(ui, el, hwnd(target.owner), pid).unwrap_or(false) && Target::current() == Some(target))
+}
+
+fn chrome_window_matches(ui: &IUIAutomation, el: &IUIAutomationElement, owner: HWND, pid: u32) -> windows::core::Result<bool> {
+    unsafe {
+        if wins::pid(owner) != pid || class(owner) != "chrome_widgetwin_1" || el.CurrentFrameworkId()? != "Chrome" {
+            return Ok(false);
+        }
+        let condition = ui.CreatePropertyCondition(UIA_NativeWindowHandlePropertyId, &VARIANT::from(id(owner) as i32))?;
+        let ancestor = ui.CreateTreeWalker(&condition)?.NormalizeElement(el)?;
+        let window = ui.ElementFromHandle(owner)?;
+        Ok(ancestor.CurrentNativeWindowHandle()? == owner && ui.CompareElements(&ancestor, &window)?.as_bool())
+    }
+}
+
+// Labels and automation IDs are hints in addition to the provider's password
+// flag. Check them before asking the provider for a text range.
+fn sensitive_field(label: &str) -> bool {
+    let label = label.to_lowercase().replace(['_', '-'], " ");
+    label.split(|c: char| !c.is_alphanumeric()).any(|s| matches!(s, "pin" | "пин" | "otp" | "cvv" | "cvc"))
+        || [
+            "password",
+            "passcode",
+            "парол",
+            "hasł",
+            "haslo",
+            "pincode",
+            "address and search",
+            "адресная строка",
+            "pasek adresu",
+            "omnibox",
+            "credit card",
+            "card number",
+            "номер карты",
+            "numer karty",
+            "security code",
+            "verification code",
+            "one time code",
+            "onetimecode",
+            "код подтверждения",
+            "код безопасности",
+            "одноразовый код",
+            "kod weryfikacyjny",
+            "kod bezpieczeństwa",
+            "kod jednorazowy",
+            "terminal",
+            "терминал",
+        ]
+        .iter()
+        .any(|s| label.contains(s))
+}
+
+fn writable(el: &IUIAutomationElement, range: &IUIAutomationTextRange) -> bool {
+    unsafe {
+        let mut allowed = false;
+        if let Ok(value) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            if !value.CurrentIsReadOnly().is_ok_and(|v| !v.as_bool()) {
+                return false;
+            }
+            allowed = true;
+        }
+        if let Ok(mut attr) = range.GetAttributeValue(UIA_IsReadOnlyAttributeId) {
+            if attr.Anonymous.Anonymous.vt == VT_BOOL {
+                allowed = !attr.Anonymous.Anonymous.Anonymous.boolVal.as_bool();
+            }
+            let _ = VariantClear(&mut attr);
+        }
+        allowed
+    }
+}
+
 impl Editor {
+    fn same_element(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+        unsafe { self.automation.as_ref().is_some_and(|ui| ui.CompareElements(a, b).is_ok_and(|v| v.as_bool())) }
+    }
+
+    fn still_focused(&self, el: &IUIAutomationElement) -> bool {
+        // A tab can switch between two fields sharing the same HWND and PID.
+        unsafe {
+            self.automation.as_ref().and_then(|ui| ui.GetFocusedElement().ok()).is_some_and(|active| {
+                self.same_element(el, &active)
+                    && active.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+                    && active.CurrentIsEnabled().is_ok_and(|v| v.as_bool())
+                    && active.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
+            })
+        }
+    }
+
     pub fn new() -> Self {
         unsafe {
             let automation: Option<IUIAutomation> = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok();
@@ -274,30 +380,12 @@ impl Editor {
             if el.CurrentIsPassword().ok()?.as_bool()
                 || !el.CurrentHasKeyboardFocus().ok()?.as_bool()
                 || !el.CurrentIsEnabled().ok()?.as_bool()
-                || el.CurrentProcessId().ok()? as u32 != wins::pid(hwnd(target.focus))
+                || !belongs_to_target(ui, &el, target)
                 || ![UIA_EditControlTypeId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId].contains(&el.CurrentControlType().ok()?)
             {
                 return None;
             }
-            let name = format!("{} {}", el.CurrentName().ok()?, el.CurrentAutomationId().ok()?).to_lowercase();
-            if [
-                "password",
-                "парол",
-                "pin code",
-                "пин-код",
-                "address and search",
-                "адресная строка",
-                "omnibox",
-                "credit card",
-                "security code",
-                "verification code",
-                "код подтверждения",
-                "terminal",
-                "терминал",
-            ]
-            .iter()
-            .any(|s| name.contains(s))
-            {
+            if sensitive_field(&format!("{} {}", el.CurrentName().ok()?, el.CurrentAutomationId().ok()?)) {
                 return None;
             }
             let pattern = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
@@ -309,17 +397,7 @@ impl Editor {
             if range.CompareEndpoints(Start, &range, End).ok()? != 0 {
                 return None;
             }
-            let mut writable = None;
-            if let Ok(value) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
-                writable = Some(!value.CurrentIsReadOnly().ok()?.as_bool());
-            }
-            if let Ok(mut attr) = range.GetAttributeValue(UIA_IsReadOnlyAttributeId) {
-                if attr.Anonymous.Anonymous.vt == VT_BOOL {
-                    writable = Some(writable != Some(false) && !attr.Anonymous.Anonymous.Anonymous.boolVal.as_bool());
-                }
-                let _ = VariantClear(&mut attr);
-            }
-            if writable != Some(true) {
+            if !writable(&el, &range) {
                 return None;
             }
             // Chromium exposes editable divs as writable groups. A TextPattern range can
@@ -359,11 +437,12 @@ impl Editor {
             return None;
         }
         let now = self.read(old.target, cfg, games)?;
-        if !old.same(&now, self) || !fresh(seq) || Target::current()? != old.target {
+        let current = || fresh(seq) && Target::current() == Some(old.target);
+        if !old.same(&now, self) || !current() {
             return None;
         }
         match now.at {
-            At::Edit(pos) => edit(hwnd(old.target.focus), pos, from, to),
+            At::Edit(pos) => edit(hwnd(old.target.focus), pos, from, to, current),
             At::Range(el, range) => unsafe {
                 // Never synthesize Enter, which could send a message in a chat.
                 if to.contains(['\n', '\r']) || from.contains(['\n', '\r']) {
@@ -375,16 +454,7 @@ impl Editor {
                 if n != 0 && (range.MoveEndpointByUnit(start, TextUnit_Character, -n).ok()? != -n || range.GetText(201).ok()? != from) {
                     return None;
                 }
-                let valid = || {
-                    fresh(seq)
-                        && Target::current() == Some(old.target)
-                        && el.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
-                        && el.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
-                        && [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0)
-                };
-                if !valid() {
-                    return None;
-                }
+                let valid = || current() && [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0);
                 let mut inputs = Vec::new();
                 for unit in to.encode_utf16().chain(to.is_empty().then_some(0)) {
                     for up in [false, true] {
@@ -401,35 +471,52 @@ impl Editor {
                         inputs.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: key } });
                     }
                 }
-                if !valid() || inputs.is_empty() {
+                if inputs.is_empty() || !valid() {
                     return None;
                 }
-                if n == 0 {
-                    return (SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len()).then_some(());
-                }
-                // Restore a collapsed caret if this provider selected the word but cannot accept input.
                 let pattern = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+                let selected = |expected: &IUIAutomationTextRange, text: &str| {
+                    let check = pattern.GetSelection().ok()?;
+                    if check.Length().ok()? != 1 {
+                        return None;
+                    }
+                    let active = check.GetElement(0).ok()?;
+                    if !active.Compare(expected).ok()?.as_bool() {
+                        return Some(false);
+                    }
+                    if text.is_empty() {
+                        return Some(active.CompareEndpoints(start, &active, TextPatternRangeEndpoint_End).ok()? == 0);
+                    }
+                    Some(active.GetText(201).ok()? == text)
+                };
+                // Provider calls can block. Recheck the physical input sequence
+                // and foreground window after the final UIA call, even on Tab.
+                let ready = || valid() && writable(&el, &range) && self.still_focused(&el) && valid();
+                if n == 0 {
+                    if selected(&range, "")? && ready() {
+                        return (SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len()).then_some(());
+                    }
+                    return None;
+                }
                 let collapsed = range.Clone().ok()?;
                 collapsed.MoveEndpointByRange(start, &range, TextPatternRangeEndpoint_End).ok()?;
-                if !valid() {
+                if !selected(&collapsed, "")? || !ready() {
                     return None;
                 }
-                let requested = range.Select().is_ok();
-                let selected = || {
-                    let check = pattern.GetSelection().ok()?;
-                    let same = check.Length().ok()? == 1 && check.GetElement(0).ok()?.Compare(&range).ok()?.as_bool() && check.GetElement(0).ok()?.GetText(201).ok()? == from;
-                    Some(same)
-                };
+                range.Select().ok()?;
                 // Chromium acknowledges Select before publishing the new selection.
                 // Wait only on the worker, and only while this exact edit still owns focus.
                 for delay in [0, 5, 10, 15, 20, 30, 40, 50, 70, 100] {
                     if delay > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }
-                    if !valid() {
+                    if !valid() || !el.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()) || !el.CurrentIsPassword().is_ok_and(|v| !v.as_bool()) {
                         break;
                     }
-                    if requested && selected() == Some(true) && valid() {
+                    if selected(&range, from) == Some(true) {
+                        if !ready() {
+                            break;
+                        }
                         let sent = SendInput(&inputs, size_of::<INPUT>() as i32) as usize;
                         if sent > 0 {
                             return (sent == inputs.len()).then_some(());
@@ -437,7 +524,8 @@ impl Editor {
                         break;
                     }
                 }
-                if Target::current() == Some(old.target) && el.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()) && selected() == Some(true) {
+                // Never restore a selection over a newer user action.
+                if current() && self.still_focused(&el) && selected(&range, from) == Some(true) && current() {
                     let _ = collapsed.Select();
                 }
                 None
@@ -484,6 +572,15 @@ mod tests {
     use crate::typing::*;
     use windows::core::{w, PCWSTR};
 
+    #[test]
+    fn missing_process_requires_window_proof_and_conflicts_always_fail() {
+        assert!(matches_process(72, 72, || panic!("ordinary match should not walk UIA")));
+        assert!(!matches_process(72, 73, || panic!("cannot override a foreign PID")));
+        assert!(!matches_process(0, 0, || true));
+        assert!(!matches_process(72, 0, || false));
+        assert!(matches_process(72, 0, || true));
+    }
+
     struct Field(HWND);
     impl Drop for Field {
         fn drop(&mut self) {
@@ -512,6 +609,58 @@ mod tests {
             let mut s = [0; 512];
             let n = unsafe { GetWindowTextW(self.0, &mut s) };
             String::from_utf16_lossy(&s[..n as usize])
+        }
+    }
+
+    #[test]
+    fn sensitive_labels_and_identifiers_are_skipped_in_all_ui_languages() {
+        for label in [
+            "Пароль",
+            "Одноразовый код",
+            "Номер карты",
+            "ПИН-код",
+            "Код подтверждения",
+            "CVC",
+            "payment_cvv",
+            "newPassword",
+            "one-time-code",
+            "Verification Code",
+            "OTP",
+            "Card_number",
+            "PINCode",
+            "Omnibox",
+            "HASŁO",
+            "Kod weryfikacyjny",
+            "Numer karty",
+            "Kod bezpieczeństwa",
+            "Pasek adresu i wyszukiwania",
+        ] {
+            assert!(sensitive_field(label), "{label}");
+        }
+        for label in ["Chat", "Shipping address", "Shopping list", "Opis", "Сообщение", "Примечание"] {
+            assert!(!sensitive_field(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn classic_edits_stop_when_focus_moves_before_or_during_selection() {
+        let other = Field::new(0);
+        let original = Field::new(0);
+        for move_after_selection in [false, true] {
+            original.put("hello");
+            other.put("hello");
+            FIXTURE.set(id(original.0));
+            let target = Target::current().unwrap();
+            let current = || {
+                if !move_after_selection || position(original.0).is_none() {
+                    FIXTURE.set(id(other.0));
+                }
+                Target::current() == Some(target)
+            };
+            assert!(edit(original.0, 5, "hello", "world", current).is_none());
+            assert_eq!(original.text(), "hello");
+            assert_eq!(other.text(), "hello");
+            assert_eq!(position(other.0), Some(5));
         }
     }
 
@@ -586,6 +735,16 @@ mod tests {
         field.put("Огромное спа");
         worker.handle(act(Gesture::Changed));
         assert_eq!(worker.pending.as_ref().unwrap().change.to, "сибо");
+        {
+            let other = Field::new(0);
+            other.put("Огромное спа");
+            let step = worker.pending.take().unwrap();
+            worker.offer(SEQ.load(SeqCst), step.snapshot, step.change);
+            assert!(worker.pending.is_none());
+            assert_eq!(other.text(), "Огромное спа");
+        }
+        FIXTURE.set(id(field.0));
+        worker.handle(act(Gesture::Changed));
         worker.handle(act(Gesture::Tab));
         assert_eq!(field.text(), "Огромное спасибо");
         worker.handle(act(Gesture::Undo));

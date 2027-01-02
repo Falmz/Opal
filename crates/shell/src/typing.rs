@@ -332,7 +332,9 @@ impl Worker {
     }
 
     fn offer(&mut self, seq: u64, snapshot: Snapshot, change: Change) {
-        if !fresh(seq) || Target::current() != Some(snapshot.target) {
+        let Some(caret) = snapshot.caret else { return };
+        // Prediction can finish after focus moves to another field on the same page.
+        if !fresh(seq) || !snapshot.focused(&self.editor) || !fresh(seq) || Target::current() != Some(snapshot.target) {
             return;
         }
         let opt = &self.options;
@@ -342,7 +344,6 @@ impl Worker {
             TypingAccept::RightAlt => Gesture::RightAlt,
         };
         let target = snapshot.target;
-        let Some(caret) = snapshot.caret else { return };
         let below = !change.from.is_empty() || snapshot.text.ends_with(char::is_whitespace);
         self.fx.show(target.owner, caret, below, change.label(), opt.cfg.accept, opt.pal, opt.cfg.eco || opt.reduced, opt.cfg.opacity);
         self.pending = Some(Step { snapshot, change, created: Instant::now(), redo: false });

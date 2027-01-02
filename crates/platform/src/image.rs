@@ -26,20 +26,24 @@ impl Pixels {
     /// Shrink by averaging; used for colour extraction and blurring.
     pub fn shrink(&self, w: u32, h: u32) -> Pixels {
         let (w, h) = (w.clamp(1, self.w.max(1)), h.clamp(1, self.h.max(1)));
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        if self.w == 0 || self.h == 0 || (w, h) == (self.w, self.h) {
+            return self.clone();
+        }
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        let scale = |i: u32, src: u32, dst: u32| (u64::from(i) * u64::from(src) / u64::from(dst)) as u32;
         for y in 0..h {
-            let (y0, y1) = (y * self.h / h, ((y + 1) * self.h / h).max(y * self.h / h + 1));
+            let (y0, y1) = (scale(y, self.h, h), scale(y + 1, self.h, h));
             for x in 0..w {
-                let (x0, x1) = (x * self.w / w, ((x + 1) * self.w / w).max(x * self.w / w + 1));
-                let mut s = [0u32; 4];
+                let (x0, x1) = (scale(x, self.w, w), scale(x + 1, self.w, w));
+                let mut s = [0u64; 4];
                 for yy in y0..y1 {
                     for p in self.bgra[((yy * self.w + x0) * 4) as usize..((yy * self.w + x1) * 4) as usize].as_chunks::<4>().0 {
                         for i in 0..4 {
-                            s[i] += p[i] as u32;
+                            s[i] += u64::from(p[i]);
                         }
                     }
                 }
-                let n = (y1 - y0) * (x1 - x0);
+                let n = u64::from(y1 - y0) * u64::from(x1 - x0);
                 out.extend(s.map(|v| (v / n) as u8));
             }
         }
@@ -75,11 +79,26 @@ impl Pixels {
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
+// Use the full-desktop capture limit for untrusted images too. WIC accepts
+// only a DWORD stride and buffer size, even in a 64-bit process.
+pub(crate) fn pixel_bytes(w: u32, h: u32) -> Option<usize> {
+    let count = u64::from(w) * u64::from(h);
+    (1..=128 * 1024 * 1024).contains(&count).then(|| count as usize * 4)
+}
+
+fn pixel_buffer(w: u32, h: u32) -> Result<Vec<u8>> {
+    let len = pixel_bytes(w, h).ok_or_else(|| Error::from(E_INVALIDARG))?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).map_err(|_| Error::from(E_OUTOFMEMORY))?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {
         let (mut w, mut h) = (0, 0);
         src.GetSize(&mut w, &mut h)?;
-        if w == 0 || h == 0 {
+        if pixel_bytes(w, h).is_none() {
             return Err(E_FAIL.into());
         }
         let mut src = src.clone();
@@ -92,7 +111,7 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
         }
         let c = f.CreateFormatConverter()?;
         c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = pixel_buffer(w, h)?;
         c.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
     }
@@ -114,6 +133,20 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         }
         let (_, fr) = best.ok_or(Error::from(E_FAIL))?;
         copy_out(&f, &fr.cast()?, max)
+    }
+}
+
+/// Decode directly from an already checked history file. Keep the handle
+/// alive through CopyPixels and never open the pathname a second time.
+pub fn png_preview(file: &std::fs::File, max: u32) -> Result<Pixels> {
+    use std::os::windows::io::AsRawHandle;
+    unsafe {
+        let f = wic()?;
+        let decoder = f.CreateDecoderFromFileHandle(file.as_raw_handle() as usize, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        if decoder.GetContainerFormat()? != GUID_ContainerFormatPng {
+            return Err(E_INVALIDARG.into());
+        }
+        copy_out(&f, &decoder.GetFrame(0)?.cast()?, max)
     }
 }
 
@@ -172,6 +205,9 @@ fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
 }
 
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
+    if bytes.is_empty() || bytes.len() > u32::MAX as usize {
+        return Err(E_INVALIDARG.into());
+    }
     unsafe {
         let f = wic()?;
         let s = f.CreateStream()?;
@@ -181,13 +217,101 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     }
 }
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
+    write_png(p, |f| unsafe {
+        let s = f.CreateStream()?;
+        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        s.cast()
+    })
+}
+
+/// Hold the encoder output against writes and renames while the editor
+/// checks it. On cancellation the handle closes before the cleanup guard.
+pub struct PendingPicture<'a> {
+    file: std::fs::File,
+    staged: StagedPicture<'a>,
+}
+
+impl<'a> PendingPicture<'a> {
+    pub fn png(path: &'a std::path::Path, p: &Pixels) -> Result<Self> {
+        let staged = StagedPicture::stage(path, p, None)?;
+        let file = crate::checked_file::open(&staged.tmp, false).ok_or_else(|| Error::from(E_FAIL))?;
+        Ok(Self { file, staged })
+    }
+
+    pub fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
+    pub fn commit(self, replace: bool) -> Result<()> {
+        drop(self.file);
+        self.staged.commit(replace)
+    }
+}
+
+struct StagedPicture<'a> {
+    destination: &'a std::path::Path,
+    tmp: std::path::PathBuf,
+    cleanup: bool,
+}
+
+impl Drop for StagedPicture<'_> {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+impl<'a> StagedPicture<'a> {
+    fn stage(destination: &'a std::path::Path, p: &Pixels, original: Option<&[u8]>) -> Result<Self> {
+        use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
+        let tmp = destination.with_file_name(format!(".opal-{:?}.tmp", GUID::new()?));
+        let mode = STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_FAILIFTHERE;
+        let mut pending = Self { destination, tmp, cleanup: false };
+        // Declare the stream last so it closes before cleanup on all exits.
+        let stream = unsafe { SHCreateStreamOnFileEx(&HSTRING::from(pending.tmp.as_os_str()), mode.0, 0, true, None)? };
+        pending.cleanup = true;
+        if let Some(bytes) = original {
+            let len = u32::try_from(bytes.len()).map_err(|_| Error::from(E_INVALIDARG))?;
+            let mut written = 0;
+            unsafe { stream.Write(bytes.as_ptr().cast(), len, Some(&mut written)).ok()? };
+            if written != len || len == 0 {
+                return Err(E_FAIL.into());
+            }
+        } else {
+            write_png(p, |_| Ok(stream.clone()))?;
+        }
+        unsafe { stream.Commit(STGC_DEFAULT)? };
+        Ok(pending)
+    }
+
+    fn commit(mut self, replace: bool) -> Result<()> {
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+        let mut flags = MOVEFILE_WRITE_THROUGH;
+        if replace {
+            flags |= MOVEFILE_REPLACE_EXISTING;
+        }
+        unsafe { MoveFileExW(&HSTRING::from(self.tmp.as_os_str()), &HSTRING::from(self.destination.as_os_str()), flags)? };
+        self.cleanup = false;
+        Ok(())
+    }
+}
+
+/// Never replace a history entry, even if two captures chose the same name.
+pub fn store_picture(path: &std::path::Path, p: &Pixels, original: Option<&[u8]>) -> Result<()> {
+    StagedPicture::stage(path, p, original)?.commit(false)
+}
+
+fn write_png(p: &Pixels, destination: impl FnOnce(&IWICImagingFactory) -> Result<IStream>) -> Result<()> {
+    if pixel_bytes(p.w, p.h) != Some(p.bgra.len()) {
+        return Err(E_INVALIDARG.into());
+    }
     unsafe {
         let f = wic()?;
         let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let s = f.CreateStream()?;
-        s.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let s = destination(&f)?;
         let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         e.Initialize(&s, WICBitmapEncoderNoCache)?;
         let mut fr = None;
@@ -205,21 +329,38 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
 
 /// Pixels of a GDI bitmap. Frees nothing.
 pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
+    bitmap(b, i32::MAX)
+}
+
+// Shell providers can return a different size from the one requested.
+// Check both axes before allocating the GDI copy or squaring a trimmed icon.
+const MAX_SHELL_EDGE: i32 = 1024;
+pub(crate) fn shell_bitmap(b: HBITMAP) -> Option<Pixels> {
+    bitmap(b, MAX_SHELL_EDGE)
+}
+
+fn bitmap(b: HBITMAP, max_edge: i32) -> Option<Pixels> {
     unsafe {
         let mut m = BITMAP::default();
         if GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut m as *mut _ as _)) == 0 || m.bmWidth <= 0 || m.bmHeight == 0 {
             return None;
         }
-        let (w, h) = (m.bmWidth, m.bmHeight.abs());
+        let (w, h) = (m.bmWidth, m.bmHeight.checked_abs()?);
+        if w.max(h) > max_edge {
+            return None;
+        }
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
             ..Default::default()
         };
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = pixel_buffer(w as u32, h as u32).ok()?;
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let n = GetDIBits(dc, b, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
+        (n == h).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
 fn premultiply(p: &mut Pixels) {
@@ -234,14 +375,18 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut i = ICONINFO::default();
         GetIconInfo(icon, &mut i).ok()?;
-        let color = (!i.hbmColor.is_invalid()).then(|| from_hbitmap(i.hbmColor)).flatten();
-        let mask = from_hbitmap(i.hbmMask);
+        let color = (!i.hbmColor.is_invalid()).then(|| shell_bitmap(i.hbmColor)).flatten();
+        let needs_mask = color.as_ref().is_some_and(|p| p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0));
+        let mask = needs_mask.then(|| shell_bitmap(i.hbmMask)).flatten();
         let _ = DeleteObject(i.hbmColor.into());
         let _ = DeleteObject(i.hbmMask.into());
         let mut p = color?;
-        if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
+        if needs_mask {
             // An old icon without alpha: the mask says what is transparent.
             let m = mask?;
+            if (m.w, m.h) != (p.w, p.h) {
+                return None;
+            }
             for (q, m) in p.bgra.as_chunks_mut::<4>().0.iter_mut().zip(m.bgra.as_chunks::<4>().0) {
                 q[3] = if m[0] == 0 { 255 } else { 0 };
             }
@@ -267,7 +412,7 @@ pub fn trim(p: Pixels) -> Pixels {
     }
     // Keep it square and centred.
     let s = (x1 - x0).max(y1 - y0);
-    if s * 100 >= w.max(h) * 92 {
+    if s > MAX_SHELL_EDGE as usize || s * 100 >= w.max(h) * 92 {
         return p;
     }
     let (cx, cy) = (x0 + x1, y0 + y1);
@@ -289,12 +434,48 @@ pub fn trim(p: Pixels) -> Pixels {
 mod tests {
     use super::*;
     #[test]
+    fn image_size_is_checked_before_allocating_or_calling_wic() {
+        assert_eq!(pixel_bytes(16_384, 8192), Some(512 * 1024 * 1024));
+        for (w, h) in [(0, 1), (10, 0), (16_384, 8193), (u32::MAX, u32::MAX)] {
+            assert!(pixel_buffer(w, h).is_err());
+        }
+    }
+
+    #[test]
+    fn wide_thumbnails_preserve_the_last_column_without_overflow() {
+        let mut p = Pixels { w: 100_000, h: 1, bgra: vec![0; 400_000] };
+        p.bgra[399_992..].fill(210);
+        assert_eq!(&p.shrink(50_000, 1).bgra[199_996..], &[210; 4]);
+    }
+    #[test]
     fn editor_bounds_both_axes_and_the_total_pixel_count() {
         assert!(editable_size(8_000, 8_000));
         for (w, h) in [(0, 40), (40, 0), (1, 32_769), (32_769, 1), (8_000, 8_001), (u32::MAX, u32::MAX)] {
             assert!(!editable_size(w, h));
         }
     }
+    #[test]
+    fn shell_limit_does_not_apply_to_desktop_bitmaps() {
+        unsafe {
+            let b = CreateBitmap(MAX_SHELL_EDGE + 1, 1, 1, 32, None);
+            assert!(!b.is_invalid());
+            let icon = shell_bitmap(b);
+            let desktop = from_hbitmap(b);
+            let _ = DeleteObject(b.into());
+            assert!(icon.is_none());
+            assert_eq!(desktop.unwrap().w, MAX_SHELL_EDGE as u32 + 1);
+        }
+    }
+
+    #[test]
+    fn trimming_a_wide_image_cannot_allocate_a_giant_square() {
+        let mut p = Pixels { w: 100_000, h: 1, bgra: vec![0; 400_000] };
+        p.bgra[3] = 255;
+        p.bgra[200_003] = 255;
+        let t = trim(p);
+        assert_eq!((t.w, t.h, t.bgra.len()), (100_000, 1, 400_000));
+    }
+
     #[test]
     fn trimming_keeps_the_drawing() {
         let mut p = Pixels { w: 32, h: 32, bgra: vec![0; 32 * 32 * 4] };

@@ -1,7 +1,9 @@
 //! Recording controls run on the capture worker. Never enter a modal move loop
 //! here: even moving the live toolbar must not interrupt the encoder.
+mod placement;
 mod view;
-use super::{Options, EXITING};
+use super::{clicks::Mouse, grab::Highlights, ActiveWindow, Options, EXITING, RECALL};
+use placement::Placement;
 use smooth_core::{i18n::tr, rect, Rect};
 use std::{
     path::Path,
@@ -15,7 +17,7 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -37,6 +39,7 @@ static LAST: Mutex<Option<Options>> = Mutex::new(None);
 const FPS: [u32; 4] = [20, 30, 60, 120];
 const CLASS: PCWSTR = w!("Opal.Record.Controls");
 const LEAVE: u32 = 0x02a3; // WM_MOUSELEAVE
+const REFIT: u32 = WM_APP + 12;
 const RATE: Rect = rect(153., 217., 280., 34.);
 
 enum Page {
@@ -203,11 +206,12 @@ unsafe extern "system" fn events(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
                 SetWindowLongPtrW(h, GWLP_USERDATA, 1);
             }
             WM_ERASEBKGND => return LRESULT(1),
-            WM_DPICHANGED => {
-                let r = &*(l.0 as *const RECT);
-                let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                // A DPI change may be sent inside SetWindowPos. Recompute
+                // once the move has completed, without retaining lParam.
+                let _ = PostMessageW(Some(h), REFIT, WPARAM(0), LPARAM(0));
             }
-            WM_SIZE | WM_DISPLAYCHANGE => {
+            WM_SIZE => {
                 let _ = InvalidateRect(Some(h), None, false);
             }
             _ => return DefWindowProcW(h, msg, w, l),
@@ -225,16 +229,18 @@ impl Drop for Handle {
 }
 
 struct Window {
+    active: Option<ActiveWindow>,
+    // Release the raw mouse registration before destroying its target HWND.
+    clicks: Option<Mouse>,
     canvas: Canvas,
     handle: Handle,
     panel: Panel,
-    drag: Option<POINT>,
+    drag: Option<(f32, f32)>,
     dirty: bool,
 }
 impl Window {
     fn new(page: Page, opts: Options, show: bool) -> Result<Self> {
         let panel = Panel::new(page, opts);
-        let (width, height) = panel.page.size();
         let live = panel.page.live();
         unsafe {
             let instance = GetModuleHandleW(None)?;
@@ -244,27 +250,21 @@ impl Window {
             }
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
-            let r = info.rcWork;
             let ex = WS_EX_TOPMOST | if live { WS_EX_TOOLWINDOW } else { WS_EX_APPWINDOW };
             let title = HSTRING::from(format!("Opal  ·  {}", panel.page.title()));
-            let h = CreateWindowExW(ex, CLASS, &title, WS_POPUP, r.left, r.top, 1, 1, None, None, Some(instance.into()), None)?;
+            let h = CreateWindowExW(ex, CLASS, &title, WS_POPUP, pt.x, pt.y, 1, 1, None, None, Some(instance.into()), None)?;
             let handle = Handle(h);
-            let (w, hgt) = (r.right - r.left, r.bottom - r.top);
-            let s = (GetDpiForWindow(h) as f32 / 96.).max(1.).min((w - 24) as f32 / width).min((hgt - 24) as f32 / height);
-            let (dx, dy) = ((s * width).ceil() as i32, (s * height).ceil() as i32);
-            let (x, y) = if live { (r.right - dx - 12, r.top + 12) } else { (r.left + (w - dx) / 2, r.top + (hgt - dy) / 2) };
-            SetWindowPos(h, None, x, y, dx, dy, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            Placement::Initial.apply(h, &panel.page)?;
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &1i32 as *const _ as _, 4);
             let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4);
             if live {
                 SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE)?;
             }
-            let mut win = Self { canvas: Canvas::new(h)?, handle, panel, drag: None, dirty: true };
+            let mut win = Self { active: None, clicks: None, canvas: Canvas::new(h)?, handle, panel, drag: None, dirty: true };
             win.draw()?;
             if show {
                 let _ = ShowWindow(h, if live { SW_SHOWNOACTIVATE } else { SW_SHOW });
+                win.active = Some(ActiveWindow::new(h));
                 if !live {
                     let _ = SetForegroundWindow(h);
                 }
@@ -290,13 +290,14 @@ impl Window {
         unsafe {
             match m.message {
                 WM_LBUTTONDOWN => {
+                    self.drag = None;
                     self.panel.focus = None;
                     self.panel.pressed = hit;
                     self.dirty = true;
                     if hit.is_some() || self.panel.page.live() || y < 60. {
                         SetCapture(h);
                         if hit.is_none() {
-                            self.drag = Some(pt);
+                            self.drag = Some((x, y));
                         }
                     }
                 }
@@ -307,9 +308,8 @@ impl Window {
                         self.dirty = true;
                     }
                     if let Some(anchor) = self.drag {
-                        let mut pos = POINT::default();
-                        GetCursorPos(&mut pos)?;
-                        SetWindowPos(h, None, pos.x - anchor.x, pos.y - anchor.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
+                        // A transient display change must not stop the encoder.
+                        let _ = Placement::Drag(anchor).apply(h, &self.panel.page);
                         return Ok(None);
                     }
                     if self.panel.hover != hit {
@@ -348,16 +348,43 @@ impl Window {
         }
         unsafe {
             let mut m = MSG::default();
-            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            for _ in 0..super::MESSAGES_PER_POLL {
+                if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
                 if m.message == WM_QUIT {
                     return Ok(Some(Close));
                 }
                 if m.hwnd == h {
                     match m.message {
+                        RECALL => {
+                            // Only an explicit second invocation should take
+                            // focus. Never start, pause or stop in response.
+                            if self.panel.page.live() {
+                                self.panel.focus = Some(Pause);
+                            }
+                            if IsWindowVisible(h).as_bool() {
+                                let _ = Placement::Initial.apply(h, &self.panel.page);
+                                let _ = SetForegroundWindow(h);
+                            }
+                            self.dirty = true;
+                            continue;
+                        }
+                        REFIT => {
+                            let _ = Placement::Keep.apply(h, &self.panel.page);
+                            self.dirty = true;
+                            continue;
+                        }
+                        WM_INPUT => {
+                            if let Some(clicks) = &mut self.clicks {
+                                clicks.input(&m);
+                            }
+                            // Dispatch to DefWindowProcW for raw input cleanup.
+                        }
                         WM_KEYDOWN => {
                             self.dirty = true;
                             let k = VIRTUAL_KEY(m.wParam.0 as u16);
-                            if !matches!(k, VK_RETURN | VK_SPACE) || m.lParam.0 & (1 << 30) == 0 {
+                            if !matches!(k, VK_RETURN | VK_SPACE | VK_ESCAPE) || m.lParam.0 & (1 << 30) == 0 {
                                 if let Some(b) = self.panel.key(k, GetKeyState(VK_SHIFT.0 as i32) < 0) {
                                     return Ok(Some(b));
                                 }
@@ -400,7 +427,7 @@ impl Window {
             if let Some(b) = self.poll()? {
                 return Ok(b);
             }
-            std::thread::sleep(Duration::from_millis(15));
+            super::wait_for_input(super::INFINITE);
         }
     }
 }
@@ -420,6 +447,12 @@ pub(super) fn choose(width: u32, height: u32) -> Result<Option<Options>> {
 }
 pub(super) struct Stop(Window);
 impl Stop {
+    pub(super) fn set_clicks(&mut self, area: Option<RECT>) {
+        self.0.clicks = area.map(|area| Mouse::new(self.0.handle.0, area));
+    }
+    pub(super) fn clicks(&mut self) -> Option<&mut Highlights> {
+        self.0.clicks.as_mut().map(|mouse| &mut mouse.highlights)
+    }
     pub(super) fn new(gpu: bool, fps: u32) -> Result<Self> {
         Ok(Self(Window::new(Page::Live { gpu, fps, seconds: 0, paused: false }, Options::default(), true)?))
     }
@@ -436,7 +469,11 @@ impl Stop {
                 }
             }
         }
-        Ok(match win.poll()? {
+        let button = win.poll()?;
+        if let Some(clicks) = &mut win.clicks {
+            clicks.poll_fallback();
+        }
+        Ok(match button {
             Some(Pause) if paused => Command::Resume,
             Some(Pause) => Command::Pause,
             None => Command::Continue,
@@ -492,11 +529,31 @@ mod tests {
         assert_eq!(timer(4096), "01:08:16");
     }
     #[test]
+    fn busy_queue_yields_to_capture_without_dropping_stop() -> Result<()> {
+        let page = Page::Live { gpu: false, fps: 120, seconds: 0, paused: false };
+        let mut window = Window::new(page, Options::default(), false)?;
+        let h = window.handle.0;
+        unsafe {
+            for _ in 0..super::super::MESSAGES_PER_POLL {
+                PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0))?;
+            }
+            PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0))?;
+        }
+        assert_eq!(window.poll()?, None);
+        assert_eq!(window.poll()?, Some(Close));
+        Ok(())
+    }
+
+    #[test]
     fn hidden_recording_controls() -> Result<()> {
         for page in [Page::Setup(3840, 2160), Page::Saved("Opal-123.mp4".to_string()), Page::Live { gpu: true, fps: 120, seconds: 0, paused: false }] {
             let mut window = Window::new(page, Options { quality: 3, ..Options::default() }, false)?;
             let h = window.handle.0;
             assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+            // Holding Esc across the transition from Live to Saved must
+            // not also dismiss the file actions.
+            unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(1 << 30))? };
+            assert_eq!(window.poll()?, None);
             let (w, height) = window.panel.page.size();
             for &(b, r) in &window.panel.buttons {
                 assert!(r.x >= 0. && r.y >= 0. && r.right() <= w && r.bottom() <= height);
@@ -511,7 +568,21 @@ mod tests {
                 assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
                 let mut bar = Stop(window);
                 let time = Duration::from_secs(4096);
+                use crate::record::{busy, Session};
+                let session = Session::reserve().unwrap();
+                assert!(busy());
+                assert!(Session::reserve().is_none());
+                let active = ActiveWindow::new(h);
                 assert_eq!(bar.poll(time, false)?, Command::Continue);
+                assert_eq!(bar.0.panel.focus, Some(Pause));
+                assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+                bar.0.panel.focus = None;
+                assert!(Session::reserve().is_none());
+                assert_eq!(bar.poll(time, false)?, Command::Continue);
+                assert_eq!(bar.0.panel.focus, Some(Pause));
+                drop(active);
+                drop(session);
+                assert!(!busy());
                 post(VK_SPACE)?;
                 assert_eq!(bar.poll(time, false)?, Command::Pause);
                 assert_eq!(bar.poll(time, true)?, Command::Continue);

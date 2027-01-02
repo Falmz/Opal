@@ -26,11 +26,30 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+// A handler may schedule more work of the same kind. Return to painting
+// after one batch, but never sleep while there may still be queued work.
+fn batch(mut handle_next: impl FnMut() -> bool) -> bool {
+    for _ in 0..256 {
+        if !handle_next() {
+            return false;
+        }
+    }
+    true
+}
+
+fn take_due(timers: &mut Vec<(Tick, Instant)>, appointment: (Tick, Instant)) -> bool {
+    // An earlier callback in this batch may already have cancelled or
+    // postponed this timer. Don't run or remove its replacement.
+    let Some(i) = timers.iter().position(|&t| t == appointment) else { return false };
+    timers.remove(i);
+    true
+}
 
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +64,7 @@ pub enum Tick {
     Windows,
     /// Is anything covering a screen?
     Look,
+    Explorer,
     Cover,
     Tip,
     /// The pointer left a preview.
@@ -112,6 +132,18 @@ pub struct Unsaved {
     pub screen: bool,
 }
 
+impl Unsaved {
+    fn flush(&mut self, profile: &mut store::Profile, st: &State, dir: &std::path::Path) {
+        // Each section is independent. A locked file must not cause another
+        // successful write (and disk flush) on every retry.
+        self.config = self.config && profile.save_config(&dir.join(Config::FILE), &st.cfg).is_err();
+        self.todos = self.todos && profile.save(&dir.join("todos.json"), &st.todos).is_err();
+        self.own = self.own && profile.save(&dir.join("events.json"), &st.own).is_err();
+        self.stash = self.stash && profile.save(&dir.join("stash.json"), &st.stash).is_err();
+        self.screen = self.screen && profile.save(&dir.join("screen.json"), &st.screen).is_err();
+    }
+}
+
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
 /// with us. Windows lets the new window have it only sometimes: not after the next key, and that is
 /// already the release of Enter; and not if a program hands the work to a copy that is running, as browsers do.
@@ -130,8 +162,12 @@ pub struct Services {
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
     pub stats: Sender<Option<bool>>,
-    pub clips: Sender<()>,
+    pub clips: SyncSender<()>,
     pub loader: Loader,
+    pub feeds: jobs::Feeds,
+    pub files: jobs::Latest,
+    recent: jobs::Latest,
+    apps: jobs::Latest,
 }
 
 /// How it was started.
@@ -159,6 +195,7 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
+    profile: store::Profile,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     wallpaper_request: u64,
@@ -204,6 +241,7 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
+    explorer_retries: u8,
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
@@ -223,6 +261,7 @@ pub struct App {
     apps_again: Vec<u64>,
     /// About updates, from one run to the next.
     memory: Memory,
+    memory_readable: bool,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
@@ -235,7 +274,8 @@ pub fn file(name: &str) -> PathBuf {
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::for_shell(&util::data_dir());
+        let mut profile = store::Profile::default();
+        let cfg = profile.config(&util::data_dir());
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -244,10 +284,13 @@ impl App {
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
-        st.todos = store::load(&file("todos.json"));
-        st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
-        st.screen = store::load(&file("screen.json"));
+        st.todos = profile.load(&file("todos.json"));
+        st.own = profile.load(&file("events.json"));
+        st.stash = profile.load(&file("stash.json"));
+        st.screen = profile.load(&file("screen.json"));
+        let memory_file = crate::update::memory_file();
+        let memory = store::try_load(&memory_file);
+        let memory_readable = matches!(memory, Ok(Some(_))) || matches!(memory, Ok(None)) && matches!(memory_file.try_exists(), Ok(false));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -260,6 +303,10 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            feeds: jobs::Feeds::default(),
+            files: Default::default(),
+            recent: Default::default(),
+            apps: Default::default(),
         };
         let mut a = App {
             gfx,
@@ -275,6 +322,7 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
+            profile,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             wallpaper_request: 0,
@@ -304,6 +352,7 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
+            explorer_retries: 0,
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
@@ -315,7 +364,8 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
+            memory_readable,
+            memory: memory.ok().flatten().unwrap_or_default(),
             pins_were: vec![],
             quit: false,
         };
@@ -367,43 +417,38 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
+        let mut backlog = false;
+        let mut due = Vec::new();
         while !self.quit {
             let next = self.settle();
-            // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
-            // other way, however similar, leaves its changes lying around until something else happens.
-            unsafe {
-                let mut m = MSG::default();
-                let due = next.is_some_and(|t| t <= Instant::now());
-                if !due {
-                    let ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u32 + 1);
-                    SetTimer(Some(util::hwnd(self.host)), 1, ms, None);
-                    if !GetMessageW(&mut m, None, 0, 0).as_bool() {
-                        self.quit = true;
-                    }
-                    // Without this the key that wakes us up types nothing.
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    if m.message == WM_QUIT {
-                        self.quit = true;
-                    }
-                    let _ = TranslateMessage(&m);
-                    DispatchMessageW(&m);
-                }
+            let now = Instant::now();
+            let wait = (!backlog && next.is_none_or(|t| t > now)).then(|| next.map_or(60_000, |t| (t - now).as_millis().min(60_000) as u32 + 1));
+            if !win::pending() && !win::dispatch(self.host, wait) {
+                break;
             }
-            while let Some(e) = win::next() {
+            backlog = batch(|| {
+                let Some(e) = win::next() else { return false };
                 self.event(e);
+                !self.quit
+            });
+            if self.quit {
+                break;
             }
             self.link.awake();
-            while let Ok(m) = self.rx.try_recv() {
+            backlog |= batch(|| {
+                let Ok(m) = self.rx.try_recv() else { return false };
                 self.message(m);
-            }
+                !self.quit
+            });
             let now = Instant::now();
-            let due: Vec<Tick> = self.timers.iter().filter(|t| t.1 <= now).map(|t| t.0).collect();
-            for t in due {
-                self.cancel(t);
-                self.tick(t);
+            due.extend(self.timers.iter().copied().filter(|t| t.1 <= now));
+            for appointment in due.drain(..) {
+                if self.quit {
+                    break;
+                }
+                if take_due(&mut self.timers, appointment) {
+                    self.tick(appointment.0);
+                }
             }
         }
         self.leave();
@@ -438,7 +483,6 @@ impl App {
                 let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
-        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
         if std::mem::take(&mut self.reveal) {
             if let Some((n, slot)) = self.front() {
@@ -448,14 +492,8 @@ impl App {
                 });
             }
         }
-        if !wanted.is_empty() {
-            self.thin_out();
-        }
-        for k in wanted {
-            // Remember that it is on its way, or it would be asked for with every repaint.
-            if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
-                self.to.loader.load(k);
-            }
+        for k in self.st.wanted.borrow_mut().drain() {
+            self.to.loader.load(&mut self.st.icons.borrow_mut(), k);
         }
         self.check_focus();
         self.demand();
@@ -469,12 +507,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        if !self.st.uses_island(Island::BatteryHub) {
-            self.cancel(Tick::Batteries);
-            self.st.battery_hub = Default::default();
-        } else if !self.st.battery_busy && !self.waiting(Tick::Batteries) {
-            self.after(Tick::Batteries, 250);
-        }
+        self.schedule_batteries();
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.screens.iter().any(|s| self.st.bar_for(s.m.id).order.iter().any(measured));
         if stats && !self.waiting(Tick::Stats) {
@@ -523,19 +556,34 @@ impl App {
         }
     }
 
+    fn schedule_batteries(&mut self) {
+        let enabled = self.st.uses_island(Island::BatteryHub);
+        if !enabled {
+            self.st.battery_monitor.reset();
+            self.st.battery_hub = Default::default();
+        }
+        let active = enabled && self.visible && !self.game;
+        if let Some(at) = self.st.battery_monitor.deadline(Instant::now(), active) {
+            self.at(Tick::Batteries, at);
+        } else if self.waiting(Tick::Batteries) {
+            self.cancel(Tick::Batteries);
+        }
+    }
+
     pub fn refresh_batteries(&mut self, manual: bool) {
-        if self.st.battery_busy || !self.st.uses_island(Island::BatteryHub) {
+        if !self.visible || self.game || !self.st.uses_island(Island::BatteryHub) {
             return;
         }
         // A few receivers answer battery requests with input reports. Give Windows
         // a chance to sleep and leave games alone until the user returns.
-        if !manual && (self.game || !self.visible || util::idle_seconds() >= 25) {
-            self.later(Tick::Batteries, 10_000);
+        if !self.st.battery_monitor.start(Instant::now(), manual, !manual && util::idle_seconds() >= 25) {
+            self.schedule_batteries();
             return;
         }
         self.cancel(Tick::Batteries);
-        self.st.battery_busy = true;
-        self.dirty |= topic::BATTERIES;
+        if self.panel() == Some(&What::Widget(Island::BatteryHub)) {
+            self.dirty |= topic::BATTERIES;
+        }
         let rescan = manual || self.st.battery_hub.phase != crate::battery::Phase::Ready;
         crate::battery::request(&self.link, rescan);
     }
@@ -599,7 +647,33 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover(),
+            Tick::Explorer if self.replacing_taskbar() => {
+                // The broadcast may precede the shell's desktop or taskbar.
+                // Avoid launching a placement process for each monitor until
+                // Explorer can actually receive the registrations.
+                if taskbar::explorer_bars().is_empty() {
+                    if self.explorer_retries > 0 {
+                        self.explorer_retries -= 1;
+                        self.after(Tick::Explorer, 500);
+                    }
+                    return;
+                }
+                taskbar::cover_again();
+                for s in &mut self.screens {
+                    s.forget_strip();
+                }
+                self.reserve();
+                self.after(Tick::Cover, 1500);
+            }
+            Tick::Cover if self.replacing_taskbar() => {
+                if taskbar::hidden() {
+                    taskbar::cover();
+                } else {
+                    // Retry a startup read that raced Explorer's creation.
+                    taskbar::cover_again();
+                }
+            }
+            Tick::Explorer | Tick::Cover => {}
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -622,15 +696,15 @@ impl App {
                 }
             }
             Tick::Files => {
-                let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
-                    jobs::files(&self.link, q);
+                let q = self.st.draft(Field::Search).trim();
+                if self.panel() == Some(&What::Start) && self.st.cfg.search.files && os::files::eligible(q) {
+                    jobs::files(&mut self.to.files, &self.link, q);
                 }
             }
             Tick::Towns => {
                 let q = self.st.draft(Field::Town).trim().to_string();
-                if q.chars().count() >= 2 {
-                    jobs::towns(&self.link, &q);
+                if self.st.cfg.weather.town.is_none() && q.chars().nth(1).is_some() {
+                    jobs::towns(&mut self.to.feeds.towns, &self.link, &q);
                 }
             }
             Tick::Rescan => {
@@ -641,32 +715,32 @@ impl App {
             }
             Tick::Weather => {
                 if let Some(t) = &self.st.cfg.weather.town {
-                    jobs::weather(&self.link, t);
+                    jobs::weather(&mut self.to.feeds.weather, &self.link, t);
                     self.after(Tick::Weather, 30 * 60_000);
                 }
             }
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
+                    jobs::calendars(&mut self.to.feeds.calendars, &self.link, urls);
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
-                    jobs::github(&self.link, &self.st.cfg.feeds.github);
+                    jobs::github(&mut self.to.feeds.github, &self.link, &self.st.cfg.feeds.github);
                     self.after(Tick::Github, 60 * 60_000);
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
+                self.to.feeds.limits.refresh(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.uses_island(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
                     self.agents_at = now;
-                    jobs::agents(&self.link);
+                    jobs::agents(&mut self.to.feeds.agents, &self.link);
                 }
                 self.after(Tick::Agents, 2000);
             }
@@ -723,7 +797,7 @@ impl App {
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
-                    let _ = self.to.clips.send(());
+                    let _ = self.to.clips.try_send(());
                 }
             }
             Ev::Settings(what) => {
@@ -740,7 +814,19 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::Devices => {
+                if self.st.uses_island(Island::BatteryHub) {
+                    self.st.battery_monitor.devices_changed(Instant::now());
+                    self.schedule_batteries();
+                }
+            }
             Ev::Resumed => {
+                if self.st.uses_island(Island::BatteryHub) {
+                    self.st.battery_monitor.reset();
+                    self.st.battery_hub = Default::default();
+                    self.st.battery_monitor.devices_changed(Instant::now());
+                    self.dirty |= topic::BATTERIES;
+                }
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -755,15 +841,12 @@ impl App {
             }
             Ev::Power => self.power(),
             Ev::Explorer => {
-                // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
-                    taskbar::cover_again();
+                // Allow Explorer to create the secondary bars. Keep the first
+                // deadline if more broadcasts arrive during startup.
+                if self.replacing_taskbar() && !self.waiting(Tick::Explorer) {
+                    self.explorer_retries = 10;
+                    self.after(Tick::Explorer, 100);
                 }
-                for s in &mut self.screens {
-                    s.forget_strip();
-                }
-                self.reserve();
-                self.after(Tick::Cover, 1500);
             }
             Ev::Ending => {
                 self.screen_time();
@@ -936,18 +1019,21 @@ impl App {
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
+                if self.replacing_taskbar() {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
                 }
             }
             Msg::Batteries(snapshot) => {
-                st.battery_busy = false;
-                if st.uses_island(Island::BatteryHub) {
-                    st.battery_hub = snapshot;
+                let open = matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(Island::BatteryHub)));
+                if st.battery_monitor.finish(Instant::now()) && st.uses_island(Island::BatteryHub) {
+                    if st.battery_hub.accept(snapshot, open) {
+                        self.dirty |= topic::BATTERIES;
+                    }
+                } else if open {
                     self.dirty |= topic::BATTERIES;
-                    self.later(Tick::Batteries, 60_000);
                 }
+                self.schedule_batteries();
             }
             Msg::Stats(s, top) => {
                 st.cpu.push_back(s.cpu);
@@ -974,25 +1060,25 @@ impl App {
             }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
-            Msg::Icon(k, p) => {
-                // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            Msg::Icon(load, p) => {
+                if self.to.loader.complete(&mut st.icons.borrow_mut(), load, p) {
+                    self.dirty |= topic::ICONS;
                 }
-                st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                self.dirty |= topic::ICONS;
             }
-            Msg::Apps(v) => {
+            Msg::Apps(r, _) | Msg::Pins(r, _) if !r.current() => {}
+            Msg::Apps(_, v) => {
                 if st.apps == v {
                     return;
                 }
-                let gone: Vec<String> = st.apps.iter().map(|a| a.id.clone()).filter(|id| !v.iter().any(|a| a.id == *id)).collect();
-                if !gone.is_empty() {
+                {
+                    let present: std::collections::HashSet<_> = v.iter().map(|a| a.id.as_str()).collect();
                     let mut icons = st.icons.borrow_mut();
-                    for id in &gone {
-                        icons.remove(id);
+                    for a in &st.apps {
+                        if !present.contains(a.id.as_str()) {
+                            icons.remove(&a.id);
+                            self.dirty |= topic::ICONS;
+                        }
                     }
-                    self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
                 self.mend_pins();
@@ -1005,6 +1091,7 @@ impl App {
             }
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
             Msg::Uninstalled(id, name, Ok(())) => {
+                self.to.apps.cancel();
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
                 let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
@@ -1029,7 +1116,7 @@ impl App {
                 self.apps_changed(2000);
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
-            Msg::Pins(v) => {
+            Msg::Pins(_, v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
                 self.mend_pins();
@@ -1039,19 +1126,20 @@ impl App {
                 st.names.insert(exe, name);
                 self.dirty |= topic::APPS | topic::STATS;
             }
-            Msg::Recent(v) => {
-                st.recent = v;
-                self.dirty |= topic::SEARCH;
-            }
-            Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
-                    crate::search::sort(&mut st.results);
+            Msg::Recent(r, v) => {
+                if r.current() && st.cfg.search.recent && st.recent != v {
+                    st.recent = v;
                     self.dirty |= topic::SEARCH;
                 }
             }
-            Msg::Weather(w) => match w {
+            Msg::Files(r, v) => {
+                if r.current() && st.cfg.search.files && matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Start)) {
+                    crate::search::merge_files(st, &v);
+                    self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Weather(r, _) | Msg::Towns(r, _) | Msg::Events(r, _) | Msg::Github(r, _) if !r.current() => {}
+            Msg::Weather(_, w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
                     self.dirty |= topic::WEATHER;
@@ -1059,19 +1147,20 @@ impl App {
                 // Perhaps there is no network yet.
                 None => self.later(Tick::Weather, 60_000),
             },
-            Msg::Towns(v) => {
+            Msg::Towns(_, v) => {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
+            Msg::Events(_, v) => {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
             }
-            Msg::Github(v) => {
+            Msg::Github(_, v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
+            Msg::Limits(r, ..) | Msg::Agents(r, _) if !r.current() => {}
+            Msg::Limits(_, accounts, found) => {
                 if st.accounts != accounts || st.found != found {
                     (st.accounts, st.found) = (accounts, found);
                     self.dirty |= topic::LIMITS;
@@ -1099,7 +1188,7 @@ impl App {
                 }
             }
             Msg::Prepared(Err(e), _) => self.update_failed(e),
-            Msg::Agents(now) => {
+            Msg::Agents(_, now) => {
                 if now != st.agents {
                     self.agents(now);
                 }
@@ -1146,16 +1235,21 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
-            Msg::ChosenIcon(id, path, key) => self.set(move |c| {
-                let bar = match key {
-                    Some(k) => match c.monitor_bars.get_mut(&k) {
-                        Some(p) => &mut p.bar,
-                        None => return,
-                    },
-                    None => &mut c.bar,
-                };
-                bar.icons.insert(id, path);
-            }),
+            Msg::ChosenIcon(id, path, key) => {
+                // Choosing the same path again can mean the file was edited.
+                st.icons.borrow_mut().remove(&path);
+                self.dirty |= topic::ICONS;
+                self.set(move |c| {
+                    let bar = match key {
+                        Some(k) => match c.monitor_bars.get_mut(&k) {
+                            Some(p) => &mut p.bar,
+                            None => return,
+                        },
+                        None => &mut c.bar,
+                    };
+                    bar.icons.insert(id, path);
+                });
+            }
             Msg::Picked(p) => self.picked(p),
         }
     }
@@ -1207,7 +1301,7 @@ impl App {
         let icons = self.st.cfg.bars().any(|b| b.icon_style == IconStyle::Wallpaper);
         let count = if glass || icons { self.screens.len() } else { 1 };
         let screens = self.screens.iter().take(count).map(|s| s.m.clone()).collect();
-        jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass, icons);
+        jobs::wallpaper(&self.link, self.wallpaper_request, screens, glass.then(|| self.st.cfg.look.wallpaper_blur()), icons);
         if self.st.cfg.needs_engine() {
             self.after(Tick::Engine, 0);
         }
@@ -1263,7 +1357,7 @@ impl App {
         }
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
-            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            self.st.icons.borrow_mut().retain(|k| k.starts_with("tray:"));
         }
         self.restyle();
         self.reserve();
@@ -1317,6 +1411,10 @@ impl App {
         }
     }
 
+    fn replacing_taskbar(&self) -> bool {
+        !self.run.trial && self.st.cfg.general.replace_taskbar && self.failed < GIVE_BACK
+    }
+
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
         let g = &self.st.cfg.general;
@@ -1360,7 +1458,7 @@ impl App {
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
-            jobs::apps(&self.link);
+            jobs::apps(&mut self.to.apps, &self.link);
         }
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own
@@ -1378,8 +1476,8 @@ impl App {
         if q.trim().is_empty() {
             return;
         }
-        self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+        let hits = crate::search::refresh(&self.st, &q, &self.st.results);
+        crate::search::replace_results(&mut self.st, hits);
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -1581,8 +1679,7 @@ impl App {
         let secs = now - self.used.1;
         self.used.1 = now;
         if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
-            let id = self.used.0.clone();
-            self.st.screen.add(self.st.today(), &id, secs);
+            self.st.screen.add(self.st.today(), &self.used.0, secs);
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
@@ -1637,6 +1734,9 @@ impl App {
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Start) {
+            self.end_search();
+        }
         if fresh && self.panel() == Some(&What::Settings(Page::Typing)) {
             self.st.clear_typing_demo();
         }
@@ -1668,6 +1768,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if self.panel() == Some(&What::Start) {
+            self.end_search();
+        }
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1685,7 +1788,7 @@ impl App {
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
-                    jobs::recent(&self.link);
+                    jobs::recent(&mut self.to.recent, &self.link);
                 }
             }
             What::Clips => self.open_clips(),
@@ -1740,6 +1843,9 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        if p.what == What::Start {
+            self.end_search();
+        }
         if matches!(p.what, What::Settings(Page::Typing)) {
             self.st.clear_typing_demo();
         }
@@ -1758,6 +1864,15 @@ impl App {
         }
         self.before = 0;
     }
+    fn end_search(&mut self) {
+        self.cancel(Tick::Files);
+        self.to.files.cancel();
+        self.to.recent.cancel();
+        self.st.drafts.remove(&Field::Search);
+        self.st.results.clear();
+        self.st.recent.clear();
+    }
+
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
@@ -1799,7 +1914,8 @@ impl App {
                 self.st.notes = v;
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
-                self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
+                let faces: std::collections::HashSet<_> = notes.iter().filter_map(|n| n.face.as_ref().map(|f| f.path.as_str())).collect();
+                self.st.icons.borrow_mut().retain(|k| k.strip_prefix(FACE).is_none_or(|p| faces.contains(p)));
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
@@ -1919,7 +2035,7 @@ impl App {
         match e {
             tray::Event::Icons(v) => {
                 let mut icons = self.st.icons.borrow_mut();
-                icons.retain(|k, _| !k.starts_with("tray:"));
+                icons.retain(|k| !k.starts_with("tray:"));
                 for (i, t) in v.iter().enumerate() {
                     let b = t.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone()));
                     icons.insert(format!("tray:{i}"), b);
@@ -1943,10 +2059,13 @@ impl App {
         let now = util::now();
         let seats = usage::seats(&self.st.cfg.ai, &self.st.accounts);
         let mut news = vec![];
+        let previous = std::mem::take(&mut self.used_up);
         for (p, seat) in self.st.accounts.iter().zip(seats) {
             for w in &p.windows {
                 let is = w.current(now);
-                let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), is.used);
+                let key = (p.id.clone(), w.label.clone(), w.length);
+                let was = previous.get(&key).copied();
+                self.used_up.insert(key, is.used);
                 if let Some(t) = was.and_then(|was| usage::turn(was, is.used)).filter(|_| seat != Seat::Hidden) {
                     news.push((p.name.clone(), t, is));
                 }
@@ -1990,8 +2109,7 @@ impl App {
     /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
     fn arrived(&mut self) {
         let kept = file("timer.json");
-        if kept.exists() {
-            let t: KeptTimer = store::load(&kept);
+        if let Ok(Some(t)) = store::try_load::<KeptTimer>(&kept) {
             let _ = std::fs::remove_file(kept);
             if let Some(ms) = t.now(util::now()) {
                 let left = Duration::from_millis(ms as u64);
@@ -2001,7 +2119,7 @@ impl App {
         let was = self.memory.clone();
         let own = Version::own();
         let news = self.memory.begin(own);
-        if self.memory != was {
+        if self.memory_readable && self.memory != was {
             crate::install::refresh();
             let _ = store::save(&crate::update::memory_file(), &self.memory);
         }
@@ -2064,7 +2182,7 @@ impl App {
             self.start_update(true);
         }
         let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
+        if self.memory_readable && (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
@@ -2076,7 +2194,8 @@ impl App {
 
     fn automatic_updates(&self) -> bool {
         let cfg = &self.st.cfg.general;
-        cfg.updates && cfg.auto_install
+        // An unreadable record may contain a failed attempt at this version.
+        self.memory_readable && cfg.updates && cfg.auto_install
     }
 
     pub fn start_update(&mut self, automatic: bool) {
@@ -2102,6 +2221,11 @@ impl App {
     }
 
     fn update_failed(&mut self, message: String) {
+        // A retry creates a fresh staging file exclusively. Only discard a
+        // completed download, never a name that failed to open for writing.
+        if self.st.update.downloaded() {
+            crate::update::discard();
+        }
         if self.panel() != Some(&What::Update) && !self.quiet() && !self.game {
             self.say(tr("That did not work"), &message);
         }
@@ -2225,6 +2349,20 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.search.files != now.search.files {
+            self.to.files.cancel();
+            self.cancel(Tick::Files);
+            if self.panel() == Some(&What::Start) {
+                self.edited(Field::Search);
+            }
+        }
+        if was.search.recent != now.search.recent {
+            self.to.recent.cancel();
+            self.st.recent.clear();
+            if now.search.recent && self.panel() == Some(&What::Start) {
+                jobs::recent(&mut self.to.recent, &self.link);
+            }
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2268,7 +2406,10 @@ impl App {
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
             }
-        } else if was.look.glass != now.look.glass || icon_style_changed && now.bars().any(|b| b.icon_style == IconStyle::Wallpaper) {
+        } else if was.look.glass != now.look.glass
+            || was.look.liquid_glass != now.look.liquid_glass && self.wallpaper_glass()
+            || icon_style_changed && now.bars().any(|b| b.icon_style == IconStyle::Wallpaper)
+        {
             self.wallpaper();
         }
         if auto_hide_changed || reshape {
@@ -2295,18 +2436,30 @@ impl App {
             self.drop_shot();
         }
         if was.weather.town != now.weather.town {
+            self.to.feeds.weather.cancel();
+            self.to.feeds.towns.cancel();
+            self.cancel(Tick::Towns);
             self.st.weather = None;
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
+            self.to.feeds.calendars.cancel();
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
         if was.alerts.agents != now.alerts.agents {
+            if now.alerts.agents == Agents::Off {
+                self.to.feeds.agents.cancel();
+                (self.agents_at, self.st.agents) = (None, None);
+            }
             self.after(Tick::Agents, 0);
         }
-        if was.ai != now.ai {
+        if was.ai.sources != now.ai.sources || was.ai.t3 != now.ai.t3 || was.ai.codex != now.ai.codex {
+            self.to.feeds.limits.reset(&now.ai.sources);
+            self.st.accounts.clear();
+            self.st.found.own.clear();
+            self.used_up.clear();
             self.after(Tick::Limits, 0);
         }
         if self.st.update.stage == Stage::Pending && !self.automatic_updates() {
@@ -2319,6 +2472,7 @@ impl App {
             self.cancel(Tick::Update);
         }
         if was.feeds.github != now.feeds.github {
+            self.to.feeds.github.cancel();
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
@@ -2335,27 +2489,8 @@ impl App {
     }
 
     pub fn save(&mut self) {
-        let u = std::mem::take(&mut self.unsaved);
-        let st = &self.st;
-        let mut ok = true;
-        if u.config {
-            ok &= st.cfg.save(&file(Config::FILE)).is_ok();
-        }
-        if u.todos {
-            ok &= store::save(&file("todos.json"), &st.todos).is_ok();
-        }
-        if u.own {
-            ok &= store::save(&file("events.json"), &st.own).is_ok();
-        }
-        if u.stash {
-            ok &= store::save(&file("stash.json"), &st.stash).is_ok();
-        }
-        if u.screen {
-            ok &= store::save(&file("screen.json"), &st.screen).is_ok();
-        }
-        if !ok {
-            // The disk may be full or busy; what is not written yet is not forgotten.
-            self.unsaved = u;
+        self.unsaved.flush(&mut self.profile, &self.st, &util::data_dir());
+        if self.unsaved != Unsaved::default() {
             self.later(Tick::Save, 30_000);
         }
     }
@@ -2398,4 +2533,76 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_full_batch_yields_without_losing_or_reordering_messages() {
+        let mut input = 0..1000;
+        let mut seen = Vec::new();
+        let mut turns = 0;
+        while batch(|| {
+            let Some(n) = input.next() else { return false };
+            seen.push(n);
+            true
+        }) {
+            turns += 1;
+            assert!(seen.len() < 1000);
+        }
+        assert_eq!(turns, 3);
+        assert!(seen.into_iter().eq(0..1000));
+    }
+
+    #[test]
+    fn a_due_timer_cannot_erase_a_replacement_from_an_earlier_callback() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        let mut timers = vec![(Tick::Look, now), (Tick::Files, now), (Tick::Save, now)];
+        let due = timers.clone();
+        assert!(take_due(&mut timers, due[0]));
+        timers.retain(|t| t.0 != Tick::Files);
+        timers[0].1 = later;
+        assert!(!take_due(&mut timers, due[1]));
+        assert!(!take_due(&mut timers, due[2]));
+        assert_eq!(timers, [(Tick::Save, later)]);
+        assert!(take_due(&mut timers, (Tick::Save, later)));
+        assert!(timers.is_empty());
+    }
+
+    #[test]
+    fn retry_writes_only_the_sections_that_failed() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("Opal-profile-{:?}", windows::core::GUID::new().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let _dir = Fixture(dir.clone());
+        let look = util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: smooth_core::config::Lang::En, accent: None };
+        let st = State::new(Config::default(), look);
+        let mut profile = store::Profile::default();
+        let mut pending = Unsaved { config: true, todos: true, own: true, stash: true, screen: true };
+        let blocked = dir.join("todos.json");
+        fs::create_dir(&blocked).unwrap();
+        pending.flush(&mut profile, &st, &dir);
+        assert!(pending == Unsaved { todos: true, ..Default::default() });
+        let saved = [Config::FILE, "events.json", "stash.json", "screen.json"].map(|name| dir.join(name));
+        for path in &saved {
+            assert!(path.is_file());
+            fs::write(path, "external change").unwrap();
+        }
+        fs::remove_dir(&blocked).unwrap();
+        pending.flush(&mut profile, &st, &dir);
+        assert!(pending == Unsaved::default());
+        assert!(blocked.is_file());
+        for path in saved {
+            assert_eq!(fs::read(path).unwrap(), b"external change");
+        }
+    }
 }

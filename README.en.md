@@ -60,9 +60,13 @@ Open **Quick Settings → Screenshot**. Choose **Region** or **Full screen** to 
   To read a file, run `.\Opal.exe --ocr "screenshot.png" en`. The command writes UTF-8 text to standard output and leaves the clipboard untouched. The optional last argument sets the preferred language (`ru`, `en`, `pl`). It defaults to the interface language.
 - **QR code** copies the contents of a selected code. Links stay closed. **Colour picker** copies the colour of a pixel.
 - **Screen recording**. Select an area and choose 20, 30, 60 or 120 FPS. Show the cursor and highlight clicks independently. Each recording starts muted unless you select computer audio or computer audio with the microphone.
+  - Turn on **Highlight mouse clicks** to see separate rings even when two clicks fall between frames. Clicks on the recording toolbar and outside the selected area stay hidden. If Windows cannot deliver mouse events, Opal checks button states periodically and may miss short clicks.
   - Choose Economy, Standard, High or a manual bitrate from 1 to 100 Mbps. Auto uses hardware H.264 encoding when available. The floating controls show the active GPU or CPU encoder. Actual frame rate depends on the area size, system load and hardware.
-  - **Pause** suspends video and sound. **Resume** continues in the same file. Stop to save the MP4 under **Videos → Opal**.
-  - Choose **Trim** and adjust the start and end using frame previews or enter exact times. **Save a copy** writes another MP4 next to the original. To reopen the trimmer later, run `Opal.exe --trim "path to file.mp4"`.
+  - **Pause** suspends video and sound. **Resume** continues in the same file. If you lose sight of the controls, choose **Screen recording** again to bring them to the monitor under the pointer. Stop to save the MP4 under **Videos → Opal**.
+  - If recording stops unexpectedly, Opal tells you whether it saved the recorded part. If Opal cannot finish writing the MP4, the file may not play.
+  - Choose **Trim** to set the start and end. Enter a time or use **−1** and **+1** to move one frame at a time. You can also select a slider and press <kbd>←</kbd> or <kbd>→</kbd>. The previews show the first and last frames of the selection. To keep only the last frame, drag the start slider all the way to the right.
+  - **Save a copy** writes another MP4 next to the original. While saving, choose **Cancel** or press <kbd>Esc</kbd> to return to the same selection. You can also retry after an error. To reopen the editor later, run `Opal.exe --trim "path to file.mp4"`.
+  - To check encoding and trimming, run `.\Opal.exe --video-check ".\Opal-video-test"` with a new folder name. Opal creates four test clips and two trimmed copies, then checks frame counts, video duration and audio tracks. The clip `test-20.mp4` demonstrates two clicks between frames. Video and audio are generated locally without capturing your desktop or microphone.
 
 <p align="center"><img src="docs/images/screen-tools-en.png" width="390" alt="Six tools in the Screenshot menu"></p>
 
@@ -147,6 +151,10 @@ The module and learning are off by default. When learning is on, undoing the sam
 | Default app colours | Match the light or dark theme | A separate tint for each display | The accent you chose in Colours |
 
 For live wallpapers, choose **Wallpaper** and turn on **Use Wallpaper Engine**. This switch works independently of the interface palette. Opal uses the project’s local preview, so the tint changes when you switch wallpapers and stays steady during animation. If the preview is unavailable, Opal uses the Windows wallpaper. Windows shortcuts keep their original icons.
+
+**Liquid Glass.** Turn on **Settings → Appearance → Glass → Liquid Glass** for beveled edges and a soft reflection that follows the pointer across the bar and menus. You can keep your light or dark theme, background and custom colours. Turning off Windows animations disables the moving reflection.
+
+For a lens effect, choose **Wallpaper** as the background and adjust **Refraction**. With **Live** blur on Windows 11, the slider controls **Edge lighting** without distorting windows. Both modes share one setting from 0 to 100%. This effect is unavailable with **Solid** backgrounds or when Windows transparency is off.
 
 **Transparency.** Open **Settings → Bar → Transparency** to find both sliders. For a transparent background with visible icons and indicators, set **Panel transparency** to 100% and **Icon transparency** to 0%. The second slider controls app icons and pinned tray icons. Open menus stay visible.
 
@@ -252,6 +260,8 @@ Opal collects no telemetry. Update checks are on by default. Other network activ
 
 Opal detects sign-in codes locally in Windows notifications. Clipboard history, including images, stays on your computer. You can turn it off. Opal skips entries that password managers mark as private. It reads T3 Code and Codex limits from local files and Claude Code usage from the status line you can connect in settings.
 
+Opal's local Claude Code cache stores only the percentage used and the reset time for the five-hour and weekly windows. If you already had a status line command, it still receives the full original input. The next successful usage reading replaces the old cache.
+
 ## Limits from anywhere
 
 Under **Settings → AI limits → Something else**, enter a path to a JSON file or an HTTPS URL. This example shows 40 out of 200 units used in a 30-day window.
@@ -266,6 +276,8 @@ Under **Settings → AI limits → Something else**, enter a path to a JSON file
 ```
 
 Without `of`, `used` is a percentage. The optional fields `resets_at` and `minutes` specify the reset time (a date or Unix timestamp in seconds) and the length of the window in minutes. For multiple accounts, supply an array of objects or `{"accounts": [...]}`. Opal reads the source again every few minutes.
+
+Opal reads the first 64 custom sources. Each JSON document can contain up to 8 MiB. Opal uses up to 128 accounts per source and 64 windows per account, with a combined limit of 2,048 windows per refresh across custom sources. If provided, `of` must be a positive number.
 
 ## Build
 

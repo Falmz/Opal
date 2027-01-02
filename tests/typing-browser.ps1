@@ -1,23 +1,40 @@
-#Requires -Version 7.0
-# Run from the repository root, with Google Chrome installed. Leave the fixture in
-# front while it runs. The test only operates on the isolated, named test fields.
+﻿# Run from the repository root. Use -Sandbox to keep focus and input inside
+# Windows Sandbox. Direct mode brings the private Chrome window to the front.
+# -OwnershipOnly checks the UIA tree in a hidden window without sending input.
+# The guest uses Windows PowerShell 5.1 and the host's prebuilt test binary.
+[CmdletBinding(DefaultParameterSetName='Build')]
+param(
+    [string]$Chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+    [switch]$OwnershipOnly,
+    [Parameter(ParameterSetName='Build')][switch]$Sandbox,
+    [Parameter(ParameterSetName='Prebuilt', Mandatory)][string]$TestBinary
+)
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path -LiteralPath 'crates\shell\src\typing\browser_test.rs')) { throw 'Run this from the Opal repository root.' }
-$chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-if (!(Test-Path -LiteralPath $chrome)) { throw 'Chrome unavailable' }
-$paths = cargo test -p smooth-shell --locked --no-run --message-format json | ForEach-Object {
-    $event = ConvertFrom-Json $_
-    if ($event.reason -eq 'compiler-message') { Write-Host $event.message.rendered }
-    if ($event.executable -and $event.profile.test) { $event.executable }
+if ($Sandbox -and !(Get-Command wsb.exe -ErrorAction SilentlyContinue)) { throw 'Windows Sandbox CLI (wsb.exe) unavailable' }
+$chrome = (Get-Item -LiteralPath $Chrome).FullName
+if ($TestBinary) {
+    $bin = (Get-Item -LiteralPath $TestBinary).FullName
+} else {
+    if (!(Test-Path -LiteralPath 'crates\shell\src\typing\browser_test.rs')) { throw 'Run this from the Opal repository root.' }
+    $paths = @(cargo test -p smooth-shell --bin Opal --locked --no-run --message-format json | ForEach-Object {
+        $event = ConvertFrom-Json $_
+        if ($event.reason -eq 'compiler-message') { Write-Host $event.message.rendered }
+        if ($event.executable -and $event.profile.test -and $event.target.name -ceq 'Opal') { $event.executable }
+    })
+    if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1) { throw 'Browser integration test build failed' }
+    $bin = $paths[0]
 }
-if ($LASTEXITCODE -ne 0 -or !$paths) { throw 'Browser integration test build failed' }
-$bin = @($paths)[0]
+if ($Sandbox) {
+    & "$PSScriptRoot\typing-sandbox.ps1" -Chrome $chrome -TestBinary $bin -OwnershipOnly:$OwnershipOnly
+    return
+}
+$test = if ($OwnershipOnly) { 'typing::editor::browser_test::browser_ownership' } else { 'typing::editor::browser_test::browser_fields' }
+$listed = & $bin --list --ignored --exact $test
+if ($LASTEXITCODE -ne 0 -or $listed -cnotcontains "${test}: test") { throw 'Expected browser test missing' }
 $testRoot = (Get-Item -LiteralPath $env:TEMP).FullName
 $leaf = 'OpalTypingQA-' + [guid]::NewGuid().ToString('N')
-$root = (New-Item -ItemType Directory -Path (Join-Path $testRoot $leaf)).FullName
-$profile = Join-Path $root 'Chrome'
-$fixture = Join-Path $root 'field.html'
 $old = $env:OPAL_QA_BROWSER_PID
+$oldWindow = $env:OPAL_QA_BROWSER_HWND
 $instance = $null
 $html = @'
 <!doctype html><meta charset="utf-8"><title>Opal Typing QA</title><style>p{margin:0}body{background:#24212b;color:#eee;font:18px Segoe UI;padding:18px}input,textarea,div[contenteditable]{box-sizing:border-box;display:block;font:18px Segoe UI;background:#393547;color:white;margin:9px auto;width:95%;border:1px solid #9686bf;border-radius:8px;padding:8px;white-space:pre-wrap;min-height:44px}</style>Opal Typing · проверка полей ввода
@@ -45,6 +62,7 @@ function startWhenFocused(){
 startWhenFocused()
 </script>
 '@
+if (!('FixtureWindows' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -71,12 +89,21 @@ return true;},IntPtr.Zero);return first;
 }
 }
 '@
+}
+$root = (New-Item -ItemType Directory -Path (Join-Path $testRoot $leaf)).FullName
 try {
+    $profile = Join-Path $root 'Chrome'
+    $fixture = Join-Path $root 'field.html'
+    if ($OwnershipOnly) { $html = $html.Substring(0, $html.IndexOf('<script>')) }
     [IO.File]::WriteAllText($fixture, $html, [Text.UTF8Encoding]::new($false))
     $argsList = @("--user-data-dir=""$profile""", "--no-first-run", "--no-default-browser-check",
         "--force-renderer-accessibility=complete", "--disable-sync", "--disable-background-networking", "--disable-extensions",
         "--window-size=520,690", "--window-position=80,80", "--app=""$([uri]::new($fixture).AbsoluteUri)""")
-    $instance = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle Normal
+    if ($OwnershipOnly) {
+        $argsList += @('--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-gpu')
+    }
+    $style = if ($OwnershipOnly) { 'Hidden' } else { 'Normal' }
+    $instance = Start-Process -FilePath $chrome -ArgumentList $argsList -PassThru -WindowStyle $style
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($instance.HasExited) { throw "Private Chrome exited ($($instance.ExitCode))" }
@@ -84,21 +111,30 @@ try {
         $owner = [FixtureWindows]::Find($instance.Id, $false)
     } while ($owner -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 6)
     if ($owner -eq [IntPtr]::Zero) { throw 'No browser fixture window' }
-    $null = [FixtureWindows]::ShowWindow($owner, 9)
-    $null = [FixtureWindows]::SetForegroundWindow($owner)
-    if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {
-        $null = (New-Object -ComObject WScript.Shell).AppActivate([int]$instance.Id)
-        Start-Sleep -Milliseconds 170
+    if (!$OwnershipOnly) {
+        $null = [FixtureWindows]::ShowWindow($owner, 9)
+        $null = [FixtureWindows]::SetForegroundWindow($owner)
+        if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {
+            $null = (New-Object -ComObject WScript.Shell).AppActivate([int]$instance.Id)
+            Start-Sleep -Milliseconds 170
+        }
+        if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {throw 'Test window did not get focus'}
     }
-    if ([FixtureWindows]::GetForegroundWindow() -ne $owner) {throw 'Test window did not get focus'}
+    $env:OPAL_QA_BROWSER_HWND = $owner.ToInt64()
     $env:OPAL_QA_BROWSER_PID = $instance.Id
-    & $bin browser_fields --ignored --nocapture --test-threads=1
+    & $bin --exact $test --ignored --nocapture --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw 'Browser checks failed' }
 } finally {
     $env:OPAL_QA_BROWSER_PID = $old
+    $env:OPAL_QA_BROWSER_HWND = $oldWindow
     if ($instance -and !$instance.HasExited) {
         $null = [FixtureWindows]::Find($instance.Id, $true)
-        if (!$instance.WaitForExit(4500)) { throw "Private Chrome still open ($($instance.Id))" }
+        if (!$instance.WaitForExit(4500)) {
+            # A startup failure can leave Chrome without a named fixture to close.
+            # Only terminate the process we started with the new profile.
+            $instance.Kill()
+            if (!$instance.WaitForExit(4500)) { throw "Private Chrome still open ($($instance.Id))" }
+        }
     }
     $folder = Get-Item -LiteralPath $root
     if ($folder.Name -cne $leaf -or $folder.Parent.FullName -cne $testRoot -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

@@ -29,6 +29,7 @@ use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [en|pl|ru] [icons=original|opal|wallpaper|accent] [engine] [engine-theme] [icon-opacity=0.8] [panel-opacity=0.7] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
+/// Add 'liquid' and optionally 'refraction=0..100' to preview Liquid Glass.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
@@ -64,7 +65,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let path = args.get(1).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
             return crate::photo::preview(&gfx, path, val("wall"), !has("light"), scale, mode);
         }
-        let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), has("liquid"));
         let style = match val("icons") {
             Some("wallpaper") => IconStyle::Wallpaper,
             Some("opal" | "smooth") => IconStyle::Smooth,
@@ -76,6 +77,12 @@ pub fn run(args: &[String]) -> Result<()> {
         st.cfg.bar.icon_opacity = opacity("icon-opacity");
         st.cfg.bar.panel_opacity = opacity("panel-opacity");
         st.cfg.look.wallpaper_engine = has("engine-theme");
+        if st.cfg.look.liquid_glass {
+            st.cfg.look.glass = smooth_core::config::Glass::Wallpaper;
+        }
+        if let Some(amount) = val("refraction").and_then(|v| v.parse::<u8>().ok()) {
+            st.cfg.look.refraction = amount.min(100);
+        }
         if style == IconStyle::Wallpaper && has("engine") || st.cfg.look.wallpaper_engine {
             let screens = os::util::monitors();
             let mut colours = crate::wallpaper_engine::Sampler::default().sample(0, &screens);
@@ -103,20 +110,24 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
             }
         }
-        if st.cfg.look.wallpaper_engine || !st.cfg.look.colors.is_empty() {
+        if st.cfg.look.liquid_glass || st.cfg.look.wallpaper_engine || !st.cfg.look.colors.is_empty() {
             st.pal = st.cfg.look.palette(!has("light"), st.accent, st.engine_accents.get(&1).copied(), st.look.accent);
         }
         st.sync_color();
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "ru" | "en") && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "liquid" | "pl" | "ru" | "en") && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
             let mut icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
             icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
+            let look = st.cfg.look.clone();
+            let palette = st.pal;
             let staged = || {
-                let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
+                let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse), look.liquid_glass);
+                st.cfg.look = look.clone();
+                st.pal = palette;
                 st.cfg.bar.icon_style = style;
                 st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
@@ -138,7 +149,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let (w, h, px) = paint(&gfx, &st, &list, scale, name == "settings-icons")?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
-                let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                let i = demo_icon(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
                 st.icons.borrow_mut().insert(k, i);
             }
             os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
@@ -413,10 +424,20 @@ fn copy(st: &mut State) {
     }
 }
 
+/// The examples in copy() use Windows wallpapers in place of saved PNGs.
+fn demo_icon(key: &str) -> Option<Pixels> {
+    for size in [crate::icons::BIG, crate::icons::PREVIEW] {
+        if let Some(path) = key.strip_prefix(size).and_then(|p| p.strip_prefix("stash:")) {
+            return crate::icons::load(&format!("{size}{path}"));
+        }
+    }
+    crate::icons::load(key)
+}
+
 /// Film exports may run on a Windows image without the demo's Store apps.
 /// Prefer the registered icon, then try a desktop app in the same category.
 fn layer_icon(id: &str) -> Option<Rc<Bitmap>> {
-    let image = crate::icons::load(id).or_else(|| {
+    let image = demo_icon(id).or_else(|| {
         let (root, path) = match id {
             "Microsoft.Paint_8wekyb3d8bbwe!App" => ("SystemRoot", r"System32\mspaint.exe"),
             "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App" => ("SystemRoot", r"System32\WindowsPowerShell\v1.0\powershell.exe"),
@@ -548,15 +569,18 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, opacity: f32) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, fade(Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 })));
     }
-    p.fill_gradient(r, radius, &[(0.0, fade(st.pal.tint.0)), (1.0, fade(st.pal.tint.1))], false);
-    p.stroke(r, radius, 1.0, fade(st.pal.rim));
+    if st.pal.liquid {
+        let stop = |(offset, color)| (offset, fade(color));
+        p.fill_gradient(r, radius, &st.pal.liquid_tint().map(stop), false);
+        p.stroke_gradient(r, radius, 1.0, &st.pal.liquid_edge().map(stop), true);
+        p.stroke_gradient(r.inset(1., 1.), radius - 1., 3., &st.pal.liquid_bevel().map(stop), false);
+    } else {
+        p.fill_gradient(r, radius, &[(0.0, fade(st.pal.tint.0)), (1.0, fade(st.pal.tint.1))], false);
+        p.stroke(r, radius, 1.0, fade(st.pal.rim));
+    }
 }
 
 /// One view the way the compositor would show it.
-pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
-    view_at(p, st, ctx, w, r, false)
-}
-
 fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, bottom: bool) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
@@ -614,34 +638,110 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, bottom: bool) -> 
         }
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
-    let px = gfx.offscreen(pw, ph, scale, |p| {
-        match &st.wallpaper {
-            Some(b) => p.image(b, p.area(), 0.0, 1.0),
-            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+    let parts: Vec<_> = match list.first() {
+        None => layout::islands(st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r.offset(0., h - ctx.h))).collect(),
+        Some(x) => vec![(x.clone(), rect(40., 40., w - 80., h - 80.))],
+    };
+    let background = |p: &mut Painter| match &st.wallpaper {
+        Some(b) => p.image(b, p.area(), 0.0, 1.0),
+        None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+    };
+    let backdrop = if st.pal.liquid && st.cfg.look.refraction > 0 {
+        let mut pixels = gfx.offscreen(pw, ph, scale, background)?;
+        for (what, r) in &parts {
+            let shape = smooth_compose::Shape { rect: r.scale(scale), radius: views::radius(what, r.h) * scale };
+            preview_lens(&mut pixels, pw, shape, scale, st.cfg.look.refraction, panel_opacity(st, what, ctx.monitor));
         }
-        match list.first() {
-            None => {
-                let all = layout::islands(st, sh, &mut ctx, None);
-                for (i, r) in all {
-                    let r = r.offset(0.0, h - ctx.h);
-                    let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h), panel_opacity(st, &what, ctx.monitor));
-                    view(p, st, ctx, &what, r);
-                }
-            }
-            Some(x) => {
-                let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h), panel_opacity(st, x, ctx.monitor));
-                view_at(p, st, ctx, x, r, bottom);
-            }
+        Some(Bitmap::new(pw, ph, pixels))
+    } else {
+        None
+    };
+    let px = gfx.offscreen(pw, ph, scale, |p| {
+        if let Some(b) = &backdrop {
+            p.image(b, p.area(), 0., 1.);
+        } else {
+            background(p);
+        }
+        for (what, r) in &parts {
+            glass(p, st, *r, views::radius(what, r.h), panel_opacity(st, what, ctx.monitor));
+            view_at(p, st, ctx, what, *r, bottom);
         }
     })?;
     Ok((pw, ph, px))
 }
 
+/// The file renderer has no Composition backdrop. Reproduce the four
+/// mirrored strips on the demo wallpaper before drawing any controls.
+fn preview_lens(pixels: &mut [u8], width: u32, shape: smooth_compose::Shape, scale: f32, amount: u8, opacity: f32) {
+    use smooth_compose::glass::lens::{span, weight};
+    if opacity <= 0. || width == 0 || amount == 0 {
+        return;
+    }
+    let r = shape.rect;
+    let height = pixels.len() / (width as usize * 4);
+    let radius = shape.radius.min(r.w.min(r.h) / 2.);
+    let n = span(scale, amount) as i32;
+    for vertical in [true, false] {
+        let (start, end, along, length, limit) = if vertical { (r.x, r.right(), r.y, r.h, height) } else { (r.y, r.bottom(), r.x, r.w, width as usize) };
+        if end - start < n as f32 {
+            continue;
+        }
+        let index = |cross: i32, pos: i32| {
+            let (x, y) = if vertical { (cross, pos) } else { (pos, cross) };
+            (x >= 0 && x < width as i32 && y >= 0 && y < height as i32).then(|| (y as usize * width as usize + x as usize) * 4)
+        };
+        for (edge, sign) in [(start.round() as i32, 1), (end.round() as i32 - 1, -1)] {
+            for d in 0..n / 2 {
+                let t = d as f32 + 0.5;
+                let alpha = opacity * weight(t / n as f32, amount);
+                let inset = radius - (radius * radius - (radius - t).max(0.).powi(2)).max(0.).sqrt();
+                let lo = (along + inset).round().max(0.) as i32;
+                let hi = (along + length - inset).round().min(limit as f32) as i32;
+                for pos in lo..hi {
+                    let Some(dst) = index(edge + sign * d, pos) else { continue };
+                    let Some(src) = index(edge + sign * (n - d - 1), pos) else { continue };
+                    for c in 0..4 {
+                        let a = f32::from(pixels[dst + c]);
+                        let b = f32::from(pixels[src + c]);
+                        pixels[dst + c] = (a + (b - a) * alpha).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn liquid_preview_bends_only_the_inside_edges_and_respects_opacity() {
+    let shape = smooth_compose::Shape { rect: rect(8., 8., 96., 80.), radius: 20. };
+    let pixels: Vec<u8> = (0..96).flat_map(|y| (0..112).flat_map(move |x| [x, y, 0, 255])).collect();
+    let pixel = |x: usize, y: usize| (y * 112 + x) * 4;
+    for (amount, opacity) in [(0, 1.), (100, 0.)] {
+        let mut copy = pixels.clone();
+        preview_lens(&mut copy, 112, shape, 1., amount, opacity);
+        assert!(copy == pixels);
+    }
+    let mut copy = pixels.clone();
+    preview_lens(&mut copy, 112, shape, 1., 100, 1.);
+    assert_eq!(copy[pixel(8, 48)], 37);
+    assert_eq!(copy[pixel(103, 48)], 74);
+    assert_eq!(copy[pixel(56, 8) + 1], 37);
+    assert_eq!(copy[pixel(56, 87) + 1], 58);
+    for y in 0..96 {
+        for x in 0..112 {
+            let i = pixel(x, y);
+            let point = (x as f32 + 0.5, y as f32 + 0.5);
+            if !shape.rect.contains(point.0, point.1) || shape.rect.inset(15., 15.).contains(point.0, point.1) || (x, y) == (8, 8) {
+                assert_eq!(&copy[i..i + 4], &pixels[i..i + 4]);
+            }
+        }
+    }
+}
+
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, liquid: bool) -> State {
     let mut cfg = Config::default();
+    cfg.look.liquid_glass = liquid;
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::BatteryHub, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town {
@@ -671,7 +771,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             }
             None => {
                 st.accent = icon_accent.unwrap_or(st.accent);
-                p.blur(9);
+                p.blur(st.cfg.look.wallpaper_blur());
             }
         }
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));

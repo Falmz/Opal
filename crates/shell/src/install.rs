@@ -5,7 +5,7 @@ use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::{APP, LEGACY_ID};
 use smooth_platform::{apps, taskbar, util};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -214,7 +214,7 @@ pub fn failed(e: &Error) {
 // Claude Code tells its status line command how much of the limits is used. Being that command
 // is the documented way to know, and needs no access to the user's account.
 
-const FLAG: &str = "--claude-statusline";
+pub const FLAG: &str = "--claude-statusline";
 
 fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
@@ -225,7 +225,7 @@ fn earlier_line() -> PathBuf {
 }
 fn read_settings() -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let p = claude_settings();
-    match std::fs::read_to_string(&p) {
+    match crate::jobs::document(&p).map(|d| d.0) {
         Ok(t) if t.trim().is_empty() => Ok(Default::default()),
         Ok(t) => match serde_json::from_str(t.trim_start_matches('\u{feff}')) {
             Ok(serde_json::Value::Object(m)) => Ok(m),
@@ -238,6 +238,9 @@ fn read_settings() -> Result<serde_json::Map<String, serde_json::Value>, String>
 }
 fn write_settings(m: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(m)).map_err(|e| e.to_string())?;
+    if text.len() >= crate::jobs::DOCUMENT_LIMIT {
+        return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).to_string());
+    }
     write_atomic(&claude_settings(), (text + "\n").as_bytes()).map_err(|e| e.to_string())
 }
 fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
@@ -257,7 +260,11 @@ pub fn claude_setup() -> Result<(), String> {
         Some(c) if c.contains(FLAG) => {}
         Some(c) => write_atomic(&earlier_line(), c.as_bytes()).map_err(|e| e.to_string())?,
         None => {
-            let _ = std::fs::remove_file(earlier_line());
+            if let Err(e) = std::fs::remove_file(earlier_line()) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.to_string());
+                }
+            }
         }
     }
     let copy = p.with_extension("json.before-smooth");
@@ -278,13 +285,19 @@ fn claude_undo() -> Result<(), String> {
     if !line_of(&m).is_some_and(|c| c.contains(FLAG)) {
         return Ok(());
     }
-    match std::fs::read_to_string(earlier_line()) {
+    restore_line(&mut m, &earlier_line())?;
+    write_settings(m)
+}
+
+fn restore_line(m: &mut serde_json::Map<String, serde_json::Value>, path: &Path) -> Result<(), String> {
+    match crate::jobs::document(path).map(|d| d.0) {
         Ok(c) => m["statusLine"]["command"] = c.into(),
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             m.shift_remove("statusLine");
         }
+        Err(e) => return Err(e.to_string()),
     }
-    write_settings(m)
+    Ok(())
 }
 
 /// Windows would look in its own folder first and find the `bash` of its Linux subsystem there.
@@ -299,30 +312,41 @@ fn git_bash() -> Option<PathBuf> {
     told.into_iter().chain(found.map(|d| d.join("bash.exe"))).find(|p| p.is_file())
 }
 
-/// The status line itself: remember the limits, then print what the user's own line prints.
+fn status_input(input: &mut impl Read, limit: usize) -> (Vec<u8>, serde_json::Value) {
+    let mut bytes = Vec::new();
+    let read = input.take(limit as u64 + 1).read_to_end(&mut bytes);
+    let value = if read.is_ok() && bytes.len() <= limit { serde_json::from_slice(&bytes).unwrap_or_default() } else { serde_json::Value::Null };
+    (bytes, value)
+}
+
+/// Only normalized counters go to disk. Pass the original bytes, including
+/// any unread tail of oversized input, on to the user's status line.
 pub fn claude_line() {
-    let mut json = String::new();
-    let _ = std::io::stdin().read_to_string(&mut json);
-    let plan = smooth_core::usage::claude(&json, util::now());
-    if plan.is_some() {
-        let _ = write_atomic(&crate::jobs::claude_file(), json.as_bytes());
+    let mut input = std::io::stdin().lock();
+    let (bytes, v) = status_input(&mut input, crate::jobs::DOCUMENT_LIMIT);
+    let plan = smooth_core::usage::claude_plan(&v, util::now());
+    if let Some(plan) = &plan {
+        let cache = smooth_core::usage::claude_cache(plan);
+        let _ = write_atomic(&crate::jobs::claude_file(), cache.to_string().as_bytes());
     }
-    if let Ok(line) = std::fs::read_to_string(earlier_line()) {
+    if let Ok((line, _)) = crate::jobs::document(&earlier_line()) {
         let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
         let args = if bash.is_some() { &["-c"][..] } else { &["-NoProfile", "-Command"][..] };
         let mut c = Command::new(bash.unwrap_or("powershell.exe".into()));
         c.args(args).arg(line).stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         if let Ok(mut p) = c.spawn() {
             if let Some(mut i) = p.stdin.take() {
-                let _ = i.write_all(json.as_bytes());
+                let _ = std::io::copy(&mut bytes.as_slice().chain(input), &mut i);
             }
             let _ = p.wait();
             return;
         }
     }
-    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-    let ai = smooth_core::config::Config::for_shell(&util::data_dir()).ai;
-    let mut out = v.pointer("/model/display_name").and_then(|m| m.as_str()).unwrap_or("Claude").to_string();
+    let _ = std::io::copy(&mut input, &mut std::io::sink());
+    let cfg = smooth_core::config::Config::for_shell(&util::data_dir());
+    smooth_core::i18n::set_language(cfg.general.language.resolve(util::system_look().language));
+    let ai = cfg.ai;
+    let mut out = smooth_core::usage::claude_model(&v);
     for w in plan.iter().flat_map(|p| &p.windows) {
         let period = match (smooth_core::i18n::russian(), w.length < 86400) {
             (true, true) => "5 ч",
@@ -335,4 +359,46 @@ pub fn claude_line() {
         out += &format!(" · {period} {shown}");
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_saved_command_does_not_remove_the_status_line() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("Opal-line-{:?}.txt", windows::core::GUID::new().unwrap()));
+        let lock = std::fs::File::options().create_new(true).write(true).share_mode(0).open(&path).unwrap();
+        let mut settings = serde_json::json!({"statusLine":{"command":"opal","padding":3},"other":42}).as_object().unwrap().clone();
+        let old = settings.clone();
+        let blocked = restore_line(&mut settings, &path);
+        drop(lock);
+        std::fs::write(&path, "original").unwrap();
+        let mut restored = old.clone();
+        let result = restore_line(&mut restored, &path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(blocked.is_err());
+        assert_eq!(settings, old);
+        result.unwrap();
+        assert_eq!(line_of(&restored), Some("original"));
+        assert_eq!(restored["statusLine"]["padding"], 3);
+        restore_line(&mut settings, &path).unwrap();
+        assert!(!settings.contains_key("statusLine"));
+        assert_eq!(settings["other"], 42);
+    }
+
+    #[test]
+    fn status_line_forwards_original_bytes_even_beyond_the_parser_limit() {
+        let raw = b" {\"rate_limits\":{\"five_hour\":{\"used_percentage\":10,\"resets_at\":123}}}\r\n";
+        for limit in [0, 10, raw.len() - 1, raw.len()] {
+            let mut input = raw.as_slice();
+            let (bytes, value) = status_input(&mut input, limit);
+            assert_eq!(bytes.len(), (limit + 1).min(raw.len()));
+            assert_eq!(smooth_core::usage::claude_plan(&value, 1).is_some(), limit == raw.len());
+            let mut forwarded = Vec::new();
+            std::io::copy(&mut bytes.as_slice().chain(input), &mut forwarded).unwrap();
+            assert_eq!(forwarded, raw);
+        }
+    }
 }

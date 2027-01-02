@@ -176,6 +176,9 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+fn steam_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|n| n != 0)
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -199,6 +202,9 @@ pub fn steam() -> Vec<App> {
             }
             let Ok(t) = std::fs::read_to_string(f.path()) else { continue };
             if let (Some(id), Some(name)) = (vdf(&t, "appid").first(), vdf(&t, "name").first()) {
+                if !steam_id(id) {
+                    continue;
+                }
                 let place = vdf(&t, "installdir").first().map(|d| l.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default();
                 let remove = Remove::Steam(id.to_string());
                 let id = format!("{STEAM}{id}");
@@ -231,7 +237,7 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         }
         let f: IShellItemImageFactory = it.cast().ok()?;
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
-        let p = image::from_hbitmap(b);
+        let p = image::shell_bitmap(b);
         let _ = DeleteObject(b.into());
         p.map(image::trim)
     }
@@ -259,7 +265,7 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {
         let f: IShellItemImageFactory = item(path).ok()?.cast().ok()?;
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT).ok()?;
-        let p = image::from_hbitmap(b);
+        let p = image::shell_bitmap(b);
         let _ = DeleteObject(b.into());
         p
     }
@@ -277,6 +283,10 @@ pub fn sender_icon(id: &str) -> Option<Pixels> {
     image::load(&path, 128).ok()
 }
 fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
+    // The suffix can also come from a saved pin, outside a Steam manifest.
+    if !steam_id(app) {
+        return None;
+    }
     let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
     let dir = root.join("appcache/librarycache").join(app);
     // Newer Steam keeps the square icon under a hashed name.
@@ -498,6 +508,15 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn steam_icon_suffix_is_one_numeric_id() {
+        for id in ["", "0", "+42", "18446744073709551616", "123/4", r"..\other", r"C:\folder", r"\\server\share", "1:stream"] {
+            assert!(!steam_id(id));
+            assert!(steam_icon(id, 64).is_none());
+        }
+        assert!(steam_id("12345") && steam_id("18446744073709551615"));
+    }
+
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

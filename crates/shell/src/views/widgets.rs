@@ -194,7 +194,7 @@ fn batteries(ui: &mut Ui, mut a: Rect) {
     let hub = &st.battery_hub;
     let mut head = a.cut_top(BATTERY_HEAD);
     head.h = 30.0;
-    if !st.battery_busy {
+    if !st.battery_monitor.busy() {
         let label = tr("Refresh");
         let width = ui.p.measure(label, 13.0, 600).ceil() + 46.0;
         ui.button(head.cut_right(width), Some('\u{E72C}'), label, Kind::Normal, Act::RefreshBatteries);
@@ -623,7 +623,10 @@ pub fn body(ui: &mut Ui, w: &What) {
     let mut a = ui.p.area();
     if *w == What::Widget(Island::BatteryHub) {
         for d in &st.battery_hub.devices {
-            battery_row(ui, a.cut_top(battery_row_height(d)), d);
+            let r = a.cut_top(battery_row_height(d));
+            if ui.p.sees(r) {
+                battery_row(ui, r, d);
+            }
             a.cut_top(BATTERY_GAP);
         }
         return;
@@ -642,9 +645,11 @@ pub fn body(ui: &mut Ui, w: &What) {
     for row in st.wallpapers.chunks(3) {
         for (p, r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
             let r = rect(r.x, r.y, r.w, r.h - 8.0);
-            match st.icon(&format!("wall:{p}")) {
-                Some(b) => ui.p.image(&b, r, 12.0, 1.0),
-                None => ui.p.fill(r, 12.0, ui.c.card),
+            if ui.p.sees(r) {
+                match st.icon(&format!("wall:{p}")) {
+                    Some(b) => ui.p.image(&b, r, 12.0, 1.0),
+                    None => ui.p.fill(r, 12.0, ui.c.card),
+                }
             }
             let name = smooth_platform::util::file_stem(p);
             ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));

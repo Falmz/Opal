@@ -19,9 +19,10 @@ smooth-compose.workspace = true
 smooth-platform.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [
-    "Win32_Media_MediaFoundation", "Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Media_Core"
+    "Win32_Media_MediaFoundation", "Win32_System_Performance", "Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Media_Core"
 ] }
 windows-core.workspace = true
+windows-future = "0.3"
 windows-numerics.workspace = true
 
 [build-dependencies]

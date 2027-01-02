@@ -75,6 +75,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    if first == install::FLAG {
+        install::claude_line();
+        return;
+    }
     if first == "--typing-check" {
         // This diagnostic must not load a profile, start the shell or register for keystrokes.
         if let Err(e) = smooth_core::typing_check::run(std::io::stdin().lock(), std::io::stdout().lock()) {
@@ -158,7 +162,6 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
-        "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", update::version_name(&std::env::current_exe().unwrap_or_default()), env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{help}"),
         other => {

@@ -1,7 +1,8 @@
 //! What was copied: keeping it, choosing from it, putting it where the user was writing, and offering
 //! a screenshot in the pill.
+pub(crate) mod pictures;
 use crate::app::{file, App, Tick};
-use crate::icons::BIG;
+use crate::icons::{clip_key, history_key, BIG, PREVIEW};
 use crate::jobs::Copied;
 use crate::overlay::Slot;
 use crate::state::*;
@@ -57,8 +58,6 @@ const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
 /// The Snipping Tool tells about its screenshot too.
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
-/// How many large pictures stay in memory while the list is open.
-const LARGE: usize = 12;
 
 impl App {
     /// Something was copied somewhere.
@@ -102,15 +101,11 @@ impl App {
         let ours = file("stash");
         for p in gone {
             let path = std::path::Path::new(&p);
-            if path.starts_with(&ours) {
-                let mut icons = self.st.icons.borrow_mut();
-                icons.remove(&format!("preview:{p}"));
-                icons.remove(&format!("{BIG}{p}"));
-                let _ = std::fs::remove_file(path);
-                // Its folder goes with it; one that is not empty stays by itself.
-                if let Some(dir) = path.parent().filter(|d| *d != ours) {
-                    let _ = std::fs::remove_dir(dir);
-                }
+            let _ = pictures::remove(&ours, path);
+            let mut icons = self.st.icons.borrow_mut();
+            for size in [PREVIEW, BIG] {
+                icons.remove(&history_key(size, &p));
+                icons.remove(&format!("{size}{p}"));
             }
         }
         if self.st.shot.is_some_and(|s| self.st.stash.get(s.id).is_none()) {
@@ -125,13 +120,11 @@ impl App {
     }
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
-        let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
-        let mut icons = self.st.icons.borrow_mut();
-        let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
-        if !open && n > 0 || n > LARGE {
-            icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
+        if matches!(self.panel(), Some(What::Clips | What::Shot)) {
+            return;
         }
+        let shot = self.st.shot.and_then(|s| clip_key(self.st.stash.get(s.id)?, BIG));
+        self.st.icons.borrow_mut().release_large(shot.as_deref());
     }
 
     // The list.
@@ -234,7 +227,7 @@ impl App {
         let clip = match k {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
             StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
+            StashKind::Image(p) => pictures::read(&file("stash"), std::path::Path::new(p)).map(clipboard::Clip::Png),
         };
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
@@ -298,14 +291,14 @@ impl App {
         if !self.st.cfg.alerts.shots || self.game {
             return;
         }
-        let Some(path) = self.st.stash.get(id).and_then(|i| i.face()).map(str::to_string) else { return };
+        let Some(key) = self.st.stash.get(id).and_then(|i| clip_key(i, BIG)) else { return };
         let now = Instant::now();
         if !self.shots.accept(id, now) {
             return;
         }
         self.stop_flight();
         let b = Bitmap::new(p.w, p.h, p.bgra);
-        self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));
+        self.st.icons.borrow_mut().insert(key, Some(b.clone()));
         if self.st.toast.as_ref().is_some_and(|t| t.note.aumid.starts_with(SNIPPING)) {
             self.st.toast = None;
         }
@@ -382,7 +375,7 @@ impl App {
             StashKind::Image(p) => Load::Files(vec![p.clone()]),
         };
         // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
-        let face = item.face().and_then(|p| [BIG, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
+        let face = [BIG, PREVIEW].iter().find_map(|k| self.st.icons.borrow().get(&clip_key(&item, k)?).cloned().flatten());
         let (w, h) = match &face {
             Some(b) => {
                 let k = (200.0 / b.w as f32).min(150.0 / b.h as f32).min(1.0);

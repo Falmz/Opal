@@ -50,12 +50,22 @@ impl TextBox {
         self.anchor = self.caret;
     }
     pub fn insert(&mut self, s: &str) {
-        // One line only: pasted line breaks become spaces.
-        let clean: String = s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let (a, b) = self.selection();
-        // Nothing that is typed here is longer; a whole log pasted by mistake is.
+        // Bound normalization as well as storage. A whole log may be pasted
+        // into a single-line field, and a CRLF occupies just one position.
         const MOST: usize = 2000;
-        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        let left = MOST.saturating_sub(self.len() - (b - a));
+        let mut cr = false;
+        let clean: String = s
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .filter_map(|c| {
+                let skip = cr && c == '\n';
+                cr = c == '\r';
+                (!skip).then_some(if c.is_control() { ' ' } else { c })
+            })
+            .take(left)
+            .collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -121,6 +131,19 @@ impl TextBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_paste_only_fills_remaining_characters_after_crlf_folding() {
+        let mut t = TextBox::new(&"я".repeat(1997));
+        t.insert(&format!("Ł\r\n🔋{}", "x".repeat(1_000_000)));
+        assert_eq!(t.len(), 2000);
+        assert!(t.text.ends_with("Ł 🔋"));
+        t.insert("overflow");
+        assert_eq!(t.caret, 2000);
+        t.select_all();
+        t.insert("X\r\n\nY\tZ\r\n");
+        assert_eq!(t.text, "X  Y Z");
+    }
     #[test]
     fn typing_and_deleting_polish() {
         let mut t = TextBox::default();
